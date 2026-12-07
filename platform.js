@@ -134,7 +134,7 @@
   const LS = { get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }, set: (k, v) => { try { if (v) localStorage.setItem(k, String(v).trim()); else localStorage.removeItem(k); } catch (e) { /* ignore */ } } };
   const PROVIDERS = {
     anthropic: { label: 'Claude', key: 'anthropicKey', model: 'anthropicModel', def: CFG.model || 'claude-haiku-5-5', hint: 'sk-ant-…' },
-    openai: { label: 'OpenAI', key: 'openaiKey', model: 'openaiModel', def: 'gpt-5.4-mini', hint: 'sk-…', base: 'https://api.openai.com/v1' },
+    openai: { label: 'OpenAI', key: 'openaiKey', model: 'openaiModel', def: 'gpt-6-luna', hint: 'sk-…', base: 'https://api.openai.com/v1' },
     compat: { label: 'Other (OpenAI-compatible)', key: 'compatKey', model: 'compatModel', def: '', hint: 'API key' },
   };
   const AI = {
@@ -210,6 +210,96 @@
     const p = AI.provider();
     return p === 'anthropic' ? sampleClaude(prompt) : sampleChat(p, prompt);
   }
+
+  // ---------- AI voice (OpenAI speech with the person's own OpenAI key) ----------
+  // Same shape as the artifact's tts capability: speak(text | [{text,id}], opts) resolves when done; add, stop, pause, resume, onState, onLine.
+  // Every clip is cached on this device, so a word or sentence is only paid for once.
+  const TTS_VOICES = ['marin', 'cedar', 'coral', 'sage', 'nova', 'shimmer', 'alloy', 'ash', 'ballad', 'echo', 'fable', 'onyx', 'verse'];
+  const LANG_NAME = { fr: 'French', it: 'Italian', en: 'English' };
+  const tts = (() => {
+    const el = new Audio(); el.setAttribute('playsinline', ''); el.preload = 'auto';
+    let unlocked = false;
+    document.addEventListener('pointerdown', () => {
+      if (unlocked) return; unlocked = true;
+      try { el.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA='; const p = el.play(); p && p.then(() => el.pause()).catch(() => {}); } catch (e) { /* ignore */ }
+    }, true);
+    const stateSubs = new Set(), lineSubs = new Set();
+    const emit = (set, x) => { for (const f of set) { try { f(x); } catch (e) { /* ignore */ } } };
+    let queue = [], gen = 0, playing = false, paused = false, done = null, opts = {};
+    const model = () => LS.get('ttsModel') || 'gpt-4o-mini-tts';
+    const style = (lang) => LS.get('ttsStyle') || `Speak in clear, natural, standard ${LANG_NAME[lang] || ''} with a native accent, like a calm language teacher pronouncing for a learner. Neutral and warm, not theatrical. Read exactly the given text.`;
+    async function hash(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join(''); }
+    async function clip(item) {
+      const voice = item.voice && TTS_VOICES.includes(item.voice) ? item.voice : 'marin';
+      const lang = item.language || opts.language || 'fr';
+      const instructions = style(lang);
+      const k = 'https://tts.local/' + await hash([model(), voice, instructions, item.text].join('\u0001'));
+      const c = await caches.open('va-tts').catch(() => null);
+      const hit = c && await c.match(k);
+      if (hit) return hit.blob();
+      const key = AI.key('openai');
+      if (!key) throw err('not_granted', 'Add an OpenAI key in Settings → AI');
+      const r = await fetch('https://api.openai.com/v1/audio/speech', {
+        method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: model(), voice, input: item.text, instructions, response_format: 'mp3' }),
+      });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw err('tts_' + r.status, j.error?.message || `Voice failed (${r.status})`); }
+      const b = await r.blob();
+      if (c) c.put(k, new Response(b, { headers: { 'content-type': 'audio/mpeg' } })).catch(() => {});
+      return b;
+    }
+    const norm = (x) => (Array.isArray(x) ? x : [x]).filter(Boolean).map((it) => (typeof it === 'string' ? { text: it } : it)).filter((it) => it.text && String(it.text).trim());
+    async function run(g) {
+      playing = true; emit(stateSubs, { state: 'speaking' });
+      let next = queue.length ? clip({ ...opts, ...queue[0] }) : null;
+      while (g === gen && queue.length) {
+        const item = queue.shift();
+        let blob;
+        try { blob = await (next || clip({ ...opts, ...item })); } catch (e) { if (g === gen) { finish(g, 'error', e); } return; }
+        next = queue.length ? clip({ ...opts, ...queue[0] }) : null; next && next.catch(() => {});
+        if (g !== gen) return;
+        if (item.id != null) emit(lineSubs, { id: item.id });
+        const url = URL.createObjectURL(blob);
+        try {
+          await new Promise((res, rej) => {
+            el.onended = res; el.onerror = () => rej(err('play', 'Could not play audio'));
+            el.src = url; el.playbackRate = opts.rate || 1; el.defaultPlaybackRate = opts.rate || 1;
+            const p = el.play(); if (p) p.catch(rej);
+            el._stop = res;
+          });
+        } catch (e) { URL.revokeObjectURL(url); if (g === gen) finish(g, 'error', e); return; }
+        URL.revokeObjectURL(url);
+      }
+      if (g === gen) finish(g, 'completed');
+    }
+    function finish(g, reason, e) {
+      playing = false; paused = false;
+      emit(stateSubs, { state: 'idle', reason });
+      const d = done; done = null;
+      if (d) { if (e) d.rej(e); else d.res(); }
+    }
+    function halt(reason) {
+      gen++; queue = [];
+      try { el.pause(); el._stop && el._stop(); } catch (e) { /* ignore */ }
+      if (playing || done) { const d = done; done = null; playing = false; paused = false; emit(stateSubs, { state: 'idle', reason }); d && d.rej(err(reason, reason)); }
+    }
+    return {
+      provider: 'openai',
+      voices: TTS_VOICES,
+      speak(text, o = {}) {
+        halt('replaced');
+        opts = { ...o }; queue = norm(text);
+        const g = gen;
+        return new Promise((res, rej) => { done = { res, rej }; if (!queue.length) { finish(g, 'completed'); return; } run(g); });
+      },
+      add(text) { const g = gen; queue.push(...norm(text)); if (!playing && queue.length) run(g); return Promise.resolve(); },
+      stop() { halt('aborted'); },
+      pause() { paused = true; try { el.pause(); } catch (e) { /* ignore */ } emit(stateSubs, { state: 'paused' }); },
+      resume() { paused = false; try { el.play(); } catch (e) { /* ignore */ } emit(stateSubs, { state: 'speaking' }); },
+      onState(f) { stateSubs.add(f); return () => stateSubs.delete(f); },
+      onLine(f) { lineSubs.add(f); return () => lineSubs.delete(f); },
+    };
+  })();
 
   // ---------- cloud sync (Supabase REST) ----------
   const Sync = (() => {
@@ -423,9 +513,9 @@
   const caps = {
     db, assets, sample,
     user: { id: async () => 'me' },
-    tts: null,
   };
-  window.claude = { use: (name) => Promise.resolve(name in caps ? caps[name] : null) };
+  // the AI voice is offered whenever an OpenAI key is saved, whichever service writes the text
+  window.claude = { use: (name) => Promise.resolve(name === 'tts' ? (AI.key('openai') ? tts : null) : name in caps ? caps[name] : null) };
   window.VA = {
     standalone: true,
     sync: Sync,

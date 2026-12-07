@@ -9,6 +9,7 @@ create table if not exists public.docs (
 );
 create index if not exists docs_user_updated on public.docs (user_id, updated_at);
 alter table public.docs enable row level security;
+grant select, insert, update, delete on public.docs to authenticated;
 drop policy if exists "own docs" on public.docs;
 create policy "own docs" on public.docs for all to authenticated
   using (auth.uid() = user_id) with check (auth.uid() = user_id);

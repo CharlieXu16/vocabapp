@@ -143,11 +143,14 @@ async function runQueue(docId, q) {
 }
 
 const bootStep = (t) => { const el = document.getElementById('bootStep'); if (el) el.textContent = t; };
+function initTts() {
+  window.claude.use('tts').then((t) => { const same = S.tts === t; S.tts = t; if (!t || same) return; try { t.onState?.((x) => { S.ttsState = x?.state; S.ttsReason = x?.reason; if (x?.state && x.state !== 'idle') S.ttsStarted = Date.now(); document.body.classList.toggle('speaking', !!x?.state && x.state !== 'idle'); }); } catch (e) { /* ignore */ } }).catch((e) => { S.ttsErr = e?.code || e?.name || 'unavailable'; });
+}
 async function initDb() {
   bootStep('Connecting…');
   if (!window.claude || !window.claude.use) { S.dbError = 'Storage unavailable.'; return; }
   const [db, user, assets, sample] = await Promise.all(['db', 'user', 'assets', 'sample'].map((n) => window.claude.use(n).catch(() => null)));
-  window.claude.use('tts').then((t) => { S.tts = t; try { t.onState?.((x) => { S.ttsState = x?.state; S.ttsReason = x?.reason; if (x?.state && x.state !== 'idle') S.ttsStarted = Date.now(); document.body.classList.toggle('speaking', !!x?.state && x.state !== 'idle'); }); } catch (e) { /* ignore */ } }).catch((e) => { S.ttsErr = e?.code || e?.name || 'unavailable'; });
+  initTts();
   S.db = db; S.assets = assets; S.sample = sample;
   bootStep('Reading account…');
   S.uid = user ? await Promise.race([user.id().catch(() => null), new Promise((r) => setTimeout(() => r(null), 8000))]) : null;
@@ -413,6 +416,7 @@ const aiConsented = () => { try { return localStorage.getItem('aiOk') === '1'; }
 let voices = [];
 function loadVoices() { try { voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith(LANG)); } catch (e) { voices = []; } }
 try { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; } catch (e) {}
+const ttsVoices = () => S.tts?.voices ? S.tts.voices.map((v, i) => [i ? v : '', 'AI · ' + v[0].toUpperCase() + v.slice(1)]) : CLAUDE_VOICES;
 const CLAUDE_VOICES = [['', 'Claude'], ['buttery', 'Claude · Buttery'], ['airy', 'Claude · Airy'], ['glassy', 'Claude · Glassy'], ['rounded', 'Claude · Rounded']];
 // iPad: speech is silenced by the mute switch unless the page's audio session is "playback";
 // ask for that (Safari 17+) and also start a silent media element, which switches the session the old way
@@ -438,15 +442,15 @@ document.addEventListener('pointerdown', function unlockSpeech() {
 }, true);
 function audioTest(out) {
   const st = settings();
-  const info = [`Claude voice: ${S.tts ? 'available' : 'not available' + (S.ttsErr ? ' (' + S.ttsErr + ')' : '')}`, `device voices (${LANG}): ${voices.length}`, `speechSynthesis: ${typeof speechSynthesis !== 'undefined' ? 'yes' : 'no'}`, `session: ${navigator.audioSession ? navigator.audioSession.type : 'n/a'}`, `media: ${S.audioErr || (silentAudio && !silentAudio.paused ? 'playing' : 'off')}`];
+  const info = [`AI voice: ${S.tts ? 'available' : 'not available' + (S.ttsErr ? ' (' + S.ttsErr + ')' : '')}`, `device voices (${LANG}): ${voices.length}`, `speechSynthesis: ${typeof speechSynthesis !== 'undefined' ? 'yes' : 'no'}`, `session: ${navigator.audioSession ? navigator.audioSession.type : 'n/a'}`, `media: ${S.audioErr || (silentAudio && !silentAudio.paused ? 'playing' : 'off')}`];
   audioUnlock();
   out.textContent = info.join(' · ') + ' · testing…';
   const txt = LANGS[LANG].test;
   if (S.tts && st.ttsVoice !== 'device') {
     const t0 = Date.now();
     S.tts.speak(txt, { language: LANG, rate: st.ttsRate || 0.95, ...(st.ttsVoice ? { voice: st.ttsVoice } : {}) })
-      .then(() => { out.textContent = info.join(' · ') + ` · Claude voice OK (${((Date.now() - t0) / 1000).toFixed(1)} s)`; })
-      .catch((e) => { out.textContent = info.join(' · ') + ` · Claude voice error: ${e?.code || e?.name || e?.message || e}`; deviceSpeak(txt); });
+      .then(() => { out.textContent = info.join(' · ') + ` · AI voice OK (${((Date.now() - t0) / 1000).toFixed(1)} s)`; })
+      .catch((e) => { out.textContent = info.join(' · ') + ` · AI voice error: ${e?.code || e?.name || e?.message || e}`; deviceSpeak(txt); });
   } else {
     try {
       const u = new SpeechSynthesisUtterance(txt); u.lang = LANGS[LANG].bcp;
@@ -470,7 +474,7 @@ function speak(text) {
     clearTimeout(S.ttsWatch);
     S.ttsWatch = setTimeout(() => {
       if ((S.ttsStarted || 0) >= t0) return;
-      toast(`Claude voice silent (${S.ttsState || 'no state'}${S.ttsReason ? ', ' + S.ttsReason : ''}); using device voice`);
+      toast(`AI voice silent (${S.ttsState || 'no state'}${S.ttsReason ? ', ' + S.ttsReason : ''}); using device voice`);
       try { S.tts.stop(); } catch (e) { /* ignore */ }
       deviceSpeak(text);
     }, 6000);
@@ -1332,7 +1336,7 @@ function renderSettings() {
     const has = !!ai.key(p);
     const inp = h('input', { type: 'password', class: 'search', placeholder: has ? '•••••••• saved' : P.hint, autocomplete: 'off', style: 'max-width:240px' });
     const keyRow = h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'API key'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, inp,
-      h('button', { onclick: () => { if (!inp.value.trim()) return; ai.setKey(p, inp.value); toast('Key saved on this device'); render(); } }, 'Save'),
+      h('button', { onclick: () => { if (!inp.value.trim()) return; ai.setKey(p, inp.value); toast('Key saved on this device'); initTts(); render(); } }, 'Save'),
       has ? h('button', { onclick: () => { ai.setKey(p, ''); render(); } }, 'Remove') : null));
     const rows = [row('Provider', provSel)];
     if (p === 'compat') {
@@ -1393,7 +1397,8 @@ function renderSettings() {
     sec('Audio',
       row('Auto-play word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
       row('Auto-play example', sw(st.autoSpeakEx, (x) => saveSettings({ autoSpeakEx: x }))),
-      row('Voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); render(); } }, [...(S.tts ? CLAUDE_VOICES : []), ['device', 'Device voice']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice || (S.tts ? '' : 'device')) === val) o.selected = true; return o; })); return s2; })()),
+      row('Voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); render(); } }, [...(S.tts ? ttsVoices() : []), ['device', 'Device voice']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice || (S.tts ? '' : 'device')) === val) o.selected = true; return o; })); return s2; })()),
+      S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'search', rows: 2, placeholder: 'Calm teacher, standard accent…', style: 'width:100%;font:13px/1.4 Raleway,sans-serif', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'Voice style'), i); })() : null,
       row('Speed', stepper('ttsRate', 0.05, 0.7, 1.5, (x) => `${Math.round((x || 0.95) * 100)}%`)),
       (st.ttsVoice === 'device' || !S.tts) && voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
       (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })()),
@@ -2164,7 +2169,7 @@ function startReadAloud(v, pages, flow, draw) {
       ra.sentTo = Math.min(sents.length, from + CH);
       mark(from);
       const t0 = Date.now();
-      setTimeout(() => { if (g === ra.gen && S.readAloud === ra && !ra.paused && (S.ttsStarted || 0) < t0) { toast(`Claude voice silent (${S.ttsState || 'no state'}); using device voice`); ra.device = true; try { S.tts.stop(); } catch (e) { /* ignore */ } play(ra.i); } }, 6000);
+      setTimeout(() => { if (g === ra.gen && S.readAloud === ra && !ra.paused && (S.ttsStarted || 0) < t0) { toast(`AI voice silent (${S.ttsState || 'no state'}); using device voice`); ra.device = true; try { S.tts.stop(); } catch (e) { /* ignore */ } play(ra.i); } }, 6000);
       S.tts.speak(lines(from, CH)).catch((e) => { if (g === ra.gen && e?.code && !['viewer_stopped', 'replaced', 'aborted'].includes(e.code)) { toast('Read aloud: ' + e.code); } });
     } else {
       try { speechSynthesis.cancel(); } catch (e) { toast('Audio unavailable here'); return; }
