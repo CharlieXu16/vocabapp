@@ -553,7 +553,7 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
+function go0(view) { if (view.name !== 'read') document.querySelectorAll('aside.lookup').forEach((x) => x.remove()); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
 
@@ -1194,11 +1194,23 @@ function answer(s) {
 }
 document.addEventListener('keydown', (e) => {
   if (S.view.name !== 'study' || e.target.closest?.('input,select,textarea')) return;
-  if (e.key === '1' || e.key === 'Enter') answer('L');
-  else if (e.key === '2') answer('S');
-  else if (e.key === 'ArrowLeft' && S.view.history.length) { S.view.i = S.view.history.pop(); render(); }
+  // SURE sits left, STUDY right: the arrow keys follow the buttons
+  if (e.key === 'ArrowRight' || e.key === '1' || e.key === 'Enter') { e.preventDefault(); answer('L'); }
+  else if (e.key === 'ArrowLeft' || e.key === '2') { e.preventDefault(); answer('S'); }
+  else if (e.key === 'Backspace' && S.view.history.length) { e.preventDefault(); S.view.i = S.view.history.pop(); render(); }
   else if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); undoLast(); }
 });
+
+// word page and reader lookup panel: ← SURE, → STUDY (same sides as the buttons)
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest?.('input,select,textarea') || document.querySelector('.modal') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const bar = (S.view.name === 'read' ? document.querySelector('aside.lookup .lkact') : null) || (S.view.name === 'word' ? document.querySelector('.actions.dock.split') : null);
+  if (!bar) return;
+  const b = bar.querySelectorAll('button')[e.key === 'ArrowLeft' ? 0 : 1];
+  if (!b) return;
+  e.preventDefault(); e.stopImmediatePropagation(); b.click();
+}, true);
 
 // ---------- settings ----------
 function openSettings() { if (S.view.name !== 'settings') go({ name: 'settings', prev: S.view }); }
@@ -1940,7 +1952,7 @@ async function renderReader() {
 let flipCleanup = null;
 // computers slide; touch devices can turn pages like paper
 let TOUCH_DEV = (() => { try { return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
-const turnMode = () => (TOUCH_DEV ? rset().turn : 'slide');
+const turnMode = () => rset().turn || 'flip';
 // the paper is the whole reader stage, so margins turn with the text
 function paperFrame(pages) {
   const stage = pages.parentElement;
@@ -2259,7 +2271,7 @@ function readerSettings(anchor) {
     seg('Font', 'font', [['Literata', 'Literata'], ['Garamond', 'Garamond'], ['Raleway', 'Raleway']]),
     seg('Background', 'bg', [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']]),
     seg('Line spacing', 'lh', [['tight', 'Tight'], ['normal', 'Normal'], ['loose', 'Loose']]),
-    TOUCH_DEV ? seg('Page turn', 'turn', [['flip', 'Book'], ['slide', 'Slide']]) : null,
+    seg('Page turn', 'turn', [['flip', 'Book'], ['slide', 'Slide']]),
     hlRow);
   document.body.append(pop);
   setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('pointerdown', off); } }), 0);
