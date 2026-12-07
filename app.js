@@ -1991,7 +1991,7 @@ async function renderReader() {
   pages.addEventListener('pointerup', endStroke);
   pages.addEventListener('pointercancel', endStroke);
   v.lastPen = 0;
-  pages.addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') v.lastPen = Date.now(); }, true);
+  pages.addEventListener('pointerdown', (e) => { v.ptr = e.pointerType; if (e.pointerType === 'pen') v.lastPen = Date.now(); }, true);
   requestAnimationFrame(layout);
   const ro = new ResizeObserver(() => layout()); ro.observe(pages); v.ro = ro;
   // finger-only page turns (swipe); a pen never turns pages
@@ -2043,7 +2043,7 @@ async function renderReader() {
     const w = e.target.closest('.w');
     const ns = e.target.closest('[data-n]');
     if (ns) return notePopover(ns, true);
-    if (w && w.dataset.l) return openLookup(w.dataset.l, w);
+    if (w && w.dataset.l) { if (v.ptr === 'touch') return; return openLookup(w.dataset.l, w); }
     const r = pages.getBoundingClientRect(), x = e.clientX - r.left;
     if (x < r.width * 0.12) turn(-1); else if (x > r.width * 0.88) turn(1);
   });
@@ -2928,20 +2928,25 @@ function customSelect(v, stage, pages, flow) {
     tap0 = { x: e.clientX, y: e.clientY, t: Date.now(), el: t };
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
     clearTimeout(timer);
+    // hold ~0.5 s: the word lights up; let go now = look it up. Keep holding (1 s) or drag = select text
     timer = setTimeout(() => {
-      start = null; a = z = t.classList.contains('w') ? t : (t.nextElementSibling || t); paint(false); start = { live: true, id: e.pointerId };
+      start = null; a = z = t.classList.contains('w') ? t : (t.nextElementSibling || t);
+      const word = a.classList.contains('w') && a.dataset.l ? a : null;
+      start = { live: true, id: e.pointerId, word, sel: !word };
+      if (word) { word.classList.add('cspress'); timer = setTimeout(() => { if (start?.live && !start.sel) { start.sel = true; word.classList.remove('cspress'); paint(false); } }, 550); }
+      else paint(false);
       try { pages.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-      try { navigator.vibrate?.(8); } catch (_) { /* ignore */ }
-    }, 420);
+    }, 480);
   });
   pages.addEventListener('pointermove', (e) => {
     if (!start || e.pointerId !== start.id) return;
-    if (start.live) { e.preventDefault(); const t = tokAt(e.clientX, e.clientY); if (t && t !== z) { z = t; paint(false); } return; }
+    if (start.live) { e.preventDefault(); const t = tokAt(e.clientX, e.clientY); if (t && t !== z) { if (!start.sel) { start.sel = true; clearTimeout(timer); start.word?.classList.remove('cspress'); } z = t; paint(false); } return; }
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) { clearTimeout(timer); start = null; }
   });
   const end = (e) => {
     clearTimeout(timer);
-    if (start?.live) { v.csEnd = Date.now(); paint(true); }
+    if (start?.live && !start.sel && start.word && e.type === 'pointerup') { const w = start.word; w.classList.remove('cspress'); v.csEnd = Date.now(); a = z = null; openLookup(w.dataset.l, w); }
+    else if (start?.live) { v.csEnd = Date.now(); paint(true); }
     else if (e.type === 'pointerup' && tap0 && Date.now() - tap0.t < 500 && Math.hypot(e.clientX - tap0.x, e.clientY - tap0.y) < 10) {
       const ns = tap0.el.closest('[data-n]'); if (ns) { v.noteTap = Date.now(); notePopover(ns, true); }
     }
