@@ -2248,7 +2248,7 @@ async function mountRef(v, b, row, stage) {
   const chs = data.chapters || [];
   if (!chs.length) return;
   sel.replaceChildren(...chs.map((c, i) => h('option', { value: i }, c.t || `Part ${i + 1}`)));
-  const st = { rch: Math.min(chs.length - 1, b.refMap?.[v.ch] ?? Math.min(v.ch, chs.length - 1)), sp: 0, step: 1, nsp: 1 };
+  const st = { rch: refChFor(b, v.ch, chs.length), sp: 0, step: 1, nsp: 1 };
   const style = () => { applyReadStyle(stage, flow); flow.lang = b.ref.lang || ''; flow.classList.remove('hlA', 'hlB', 'hlC'); };
   const show = (rch, sp) => {
     st.rch = rch; sel.value = String(rch); runHead.textContent = chs[rch].t || `${rch + 1}`;
@@ -2391,12 +2391,45 @@ async function importRefBook(bookId, file) {
     m.querySelector('.sheet').append(h('button', { onclick: () => m.remove() }, 'Close'));
   }
 }
+// which reference chapter goes with chapter ch: an explicit match, else follow the nearest earlier match (keeps a shift going)
+function refChFor(b, ch, n) {
+  const m = b.refMap || {};
+  if (m[ch] != null) return Math.max(0, Math.min(n - 1, +m[ch]));
+  let k = -1; for (const key of Object.keys(m)) { const i = +key; if (m[key] != null && i < ch && i > k) k = i; }
+  const r = k >= 0 ? +m[k] + (ch - k) : ch;
+  return Math.max(0, Math.min(n - 1, r));
+}
+async function matchChapters(id) {
+  const b = S.books.get(id); if (!b?.ref) return;
+  let data; try { data = await getChapter(b.ref.asset); } catch (e) { toast('Reference failed to load'); return; }
+  const rchs = data.chapters || []; if (!rchs.length) return;
+  const snip = (c) => { const p = (c.paras || []).find((x) => x && x.trim().length > 20) || (c.paras || [])[0] || ''; return p.trim().slice(0, 48); };
+  const ropts = rchs.map((c, i) => [i, `${i + 1}. ${(c.t || 'Part ' + (i + 1)).slice(0, 40)}${snip(c) ? ' — ' + snip(c) : ''}`]);
+  let orig = null; const list = h('div', { class: 'chmatch' });
+  const draw = () => {
+    list.replaceChildren(...b.chapters.map((c, i) => {
+      const cur = refChFor(b, i, rchs.length), own = b.refMap?.[i] != null;
+      const sel = h('select', { onchange: () => {
+        const m = { ...(b.refMap || {}) };
+        for (const k of Object.keys(m)) if (+k > i) m[k] = null;   // later chapters follow this one (null = cleared; writes merge)
+        m[i] = +sel.value; b.refMap = m; queueWrite(id, { refMap: m }); draw();
+      } }, ropts.map(([val, t]) => { const o = h('option', { value: val }, t); if (val === cur) o.selected = true; return o; }));
+      return h('div', { class: 'chmrow' + (own ? ' own' : '') }, h('span', { class: 'chmt' }, `${i + 1}. ${c.t || 'Chapter ' + (i + 1)}`), sel);
+    }));
+  };
+  draw();
+  const m = modal([h('h2', {}, 'Match chapters'), list,
+    h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:14px' },
+      h('button', { onclick: () => { const m = {}; for (const k of Object.keys(b.refMap || {})) m[k] = null; b.refMap = m; queueWrite(id, { refMap: m }); draw(); } }, 'Reset'),
+      h('button', { class: 'primary', onclick: () => m.remove() }, 'Done'))]);
+  m.classList?.add('wide');
+}
 function refRow(id) {
   const b = S.books.get(id);
   const fi = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: () => { const f = fi.files[0]; fi.value = ''; if (f) importRefBook(id, f); } });
   if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { onclick: () => fi.click() }, '+ Add EPUB')));
   return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference', h('span', { class: 'mute small', style: 'margin-left:10px' }, b.ref.title)),
-    h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, 'Replace'),
+    h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => matchChapters(id) }, 'Match chapters'), h('button', { onclick: () => fi.click() }, 'Replace'),
       h('button', { onclick: () => { delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
 }
 

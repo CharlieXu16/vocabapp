@@ -459,6 +459,11 @@ html.th-grey body,html.th-paper body,html.th-night body{background:var(--bg);col
 .seltr{max-width:520px}
 .pill.lv.hdr{background:transparent;border-color:var(--line);color:inherit;font-weight:inherit}
 .flow span.cspress{background-color:rgba(60,120,255,.22)!important;transition:background-color .15s}
+.chmatch{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow:auto;margin-top:8px}
+.chmrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:12px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)}
+.chmrow .chmt{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chmrow select{width:100%;min-width:0}
+.chmrow.own .chmt{font-weight:600}
 </style>
 
 </head>
