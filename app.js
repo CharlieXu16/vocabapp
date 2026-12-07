@@ -1748,14 +1748,18 @@ async function renderReader() {
   v.dual = !!(b.ref && b.refOn);
   const postBtn = iconBtn(ICON_POST, 'Add post-it', () => v.addPostit?.(), { class: 'ghost icon' });
   const dualBtn = b.ref ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
-  $app.append(topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, erBtn, postBtn, dualBtn, rdBox, aa), true));
+  const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
+  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, erBtn, postBtn, dualBtn, rdBox, aa, fsBtn), true);
+  tb.classList.add('rtop');
+  $app.append(tb);
   const stage = h('div', { class: `reader bg-${rbg()}` });
   const flow = h('div', { class: 'flow', lang: LANG });
   const pages = h('div', { class: 'pages' }, flow);
   const pgLabel = h('span', { class: 'pg' });
   v.eraser = false; let erLock = false, erDown = 0;
   const erSet = () => erBtn.classList.toggle('on', v.eraser);
-  erBtn.addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') return; e.preventDefault(); erDown = Date.now(); v.eraser = true; erSet(); });
+  erBtn.addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') { e.preventDefault(); erLock = !erLock; v.eraser = erLock; erSet(); return; } e.preventDefault(); erDown = Date.now(); v.eraser = true; erSet(); });
   const erUp = (e) => { if (!erDown) return; const tap = Date.now() - erDown < 300; erDown = 0; if (tap) erLock = !erLock; v.eraser = erLock; erSet(); };
   erBtn.addEventListener('pointerup', erUp); erBtn.addEventListener('pointercancel', erUp);
   erBtn.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1969,6 +1973,7 @@ async function renderReader() {
   document.onselectionchange = () => { if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
 }
 // ---------- post-it notes: drag, resize, write with the Pencil (the note grows as you write) or type ----------
+const ICON_FS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
 const ICON_POST = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 4h16v11l-5 5H4z"/><path d="M15 20v-5h5"/></svg>';
 function postitsOf(bookId) { return (S.postits = S.postits || new Map()).get(bookId) || []; }
 function savePostits(bookId) {
@@ -2541,6 +2546,9 @@ function applyReadStyle(stage, flow) {
   flow.style.fontSize = rs.size + 'px';
   flow.style.lineHeight = { tight: 1.45, normal: 1.65, loose: 1.9 }[rs.lh] || 1.65;
   for (const k of ['A', 'B', 'C']) flow.classList.toggle('hl' + k, !!rs.hl[k]);
+  // the reading top bar takes the page colour, no separate strip
+  const tb = document.querySelector('.top.rtop');
+  if (tb) { const cs = getComputedStyle(stage); tb.style.background = cs.getPropertyValue('--rbg'); tb.style.color = cs.getPropertyValue('--rfg'); }
 }
 function paintWords(flow, only) {
   for (const sp of flow.querySelectorAll(only ? `.w[data-l="${CSS.escape(only)}"]` : '.w[data-l]')) {
