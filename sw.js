@@ -1,5 +1,5 @@
 // Service worker: works offline, serves chapter files/covers at _blob/<id> from IndexedDB.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL = `shell-${VERSION}`, DATA = 'data-v1', RUNTIME = 'runtime-v1';
 const SHELL_FILES = ['./', 'index.html', 'app.js', 'core.js', 'platform.js', 'config.js', 'lib/jszip.min.js', 'lib/anthropic.mjs', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
@@ -50,7 +50,7 @@ self.addEventListener('fetch', (e) => {
       return;
     }
     // app files: newest when online, cached copy when offline
-    e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)); } return r; }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
+    e.respondWith(fetch(e.request, { cache: 'no-cache' }).then((r) => { if (r.ok) { const copy = r.clone(); caches.open(SHELL).then((c) => c.put(e.request, copy)); } return r; }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html'))));
     return;
   }
   if (/fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) {
