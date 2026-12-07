@@ -1324,14 +1324,42 @@ function renderSettings() {
         h('button', { onclick: () => sy.run() }, 'Sync now'),
         h('button', { onclick: async () => { await sy.signOut(); render(); } }, 'Sign out'))));
   })();
-  const keyRow = (() => {
-    if (!VA) return null;
-    const has = !!VA.key.get();
-    const inp = h('input', { type: 'password', class: 'search', placeholder: has ? '•••••••• saved' : 'sk-ant-…', autocomplete: 'off', style: 'max-width:240px' });
-    const save = h('button', { onclick: () => { VA.key.set(inp.value); toast(inp.value ? 'Key saved on this device' : 'Key removed'); render(); } }, inp.value ? 'Save' : 'Save');
-    return h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'API key'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, inp, save, has ? h('button', { onclick: () => { VA.key.set(''); render(); } }, 'Remove') : null));
+  const aiRows = (() => {
+    if (!VA?.ai) return [];
+    const ai = VA.ai, p = ai.provider(), P = ai.providers[p];
+    const provSel = h('select', { onchange: () => { ai.setProvider(provSel.value); render(); } },
+      Object.entries(ai.providers).map(([k, v]) => { const o = h('option', { value: k }, v.label); if (k === p) o.selected = true; return o; }));
+    const has = !!ai.key(p);
+    const inp = h('input', { type: 'password', class: 'search', placeholder: has ? '•••••••• saved' : P.hint, autocomplete: 'off', style: 'max-width:240px' });
+    const keyRow = h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'API key'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, inp,
+      h('button', { onclick: () => { if (!inp.value.trim()) return; ai.setKey(p, inp.value); toast('Key saved on this device'); render(); } }, 'Save'),
+      has ? h('button', { onclick: () => { ai.setKey(p, ''); render(); } }, 'Remove') : null));
+    const rows = [row('Provider', provSel)];
+    if (p === 'compat') {
+      const b = h('input', { class: 'search', placeholder: 'https://…/v1', value: ai.base('compat'), autocomplete: 'off', style: 'max-width:240px', onchange: () => ai.setBase(b.value) });
+      rows.push(row('Address', b));
+    }
+    rows.push(keyRow);
+    // model: free text with suggestions; "Load" asks the service which models this key can use
+    const dl = h('datalist', { id: 'aimodels' });
+    const fill = (ids) => { dl.replaceChildren(...ids.map((id) => h('option', { value: id }))); };
+    if (p === 'anthropic') fill(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+    const mi = h('input', { class: 'search', value: ai.model(p), list: 'aimodels', autocomplete: 'off', style: 'max-width:200px', onchange: () => ai.setModel(p, mi.value) });
+    const load = p === 'anthropic' ? null : h('button', { onclick: async () => {
+      try {
+        const ids = await ai.listModels(p); fill(ids);
+        const cur = ai.model(p); if (cur && !ids.includes(cur)) ids.unshift(cur);
+        const sel = h('select', { style: 'max-width:200px', onchange: () => { ai.setModel(p, sel.value); mi.value = sel.value; } }, ids.map((id) => { const o = h('option', { value: id }, id); if (id === cur) o.selected = true; return o; }));
+        mi.replaceWith(sel);
+      } catch (e) { toast(e.message || String(e)); }
+    } }, 'Load');
+    rows.push(h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'Model'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, mi, dl, load)));
+    rows.push(h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, (() => {
+      const out = h('span', { class: 'small' });
+      return [out, h('button', { onclick: async () => { out.textContent = '…'; try { const r = await window.claude.use('sample').then((f) => f('Reply with the single French word: bonjour')); out.textContent = (r.text || '').slice(0, 40) || '(empty)'; } catch (e) { out.textContent = e.message || String(e); } } }, 'Test')];
+    })())));
+    return rows;
   })();
-  const modelRow = VA ? row('Model', (() => { const s2 = h('select', { onchange: () => VA.model.set(s2.value) }, [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']].map(([val, t]) => { const o = h('option', { value: val }, t); if (VA.model.get() === val) o.selected = true; return o; })); return s2; })()) : null;
   const fullRow = VA ? h('div', { class: 'setrow' }, h('span', {}, 'Full backup'), h('span', { style: 'display:flex;gap:8px' },
     h('button', { onclick: async () => {
       toast('Preparing…');
@@ -1339,10 +1367,19 @@ function renderSettings() {
       const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })), download: `vocabapp-full-${today()}.json` });
       document.body.append(a); a.click(); a.remove();
     } }, 'Save file'),
-    (() => { const fi = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: async () => {
-      const f = fi.files[0]; fi.value = ''; if (!f) return;
-      try { const r = await VA.importAll(JSON.parse(await f.text())); toast(`Restored ${r.docs} items, ${r.files} files`); setTimeout(() => location.reload(), 900); } catch (e) { toast('Restore failed: ' + (e.message || e)); }
-    } }); return h('span', {}, fi, h('button', { onclick: () => fi.click() }, 'Restore')); })())) : null;
+    h('button', { onclick: () => {
+      const msg = h('p', { class: 'err small' });
+      const ta = h('textarea', { class: 'search', rows: 6, style: 'width:100%;font:11px/1.3 ui-monospace,monospace', placeholder: '{ "app": "vocabapp", "kind": "full", … }' });
+      const fi = h('input', { type: 'file', accept: '.json,application/json,text/plain', onchange: async () => { const f = fi.files[0]; if (f) ta.value = await f.text(); } });
+      const run = async (txt) => {
+        let d; try { d = JSON.parse(txt); } catch (e) { msg.textContent = 'Invalid backup text'; return; }
+        try { msg.textContent = ''; const r = await VA.importAll(d); m.remove(); toast(`Restored ${r.docs} items, ${r.files} files`); setTimeout(() => location.reload(), 900); } catch (e) { msg.textContent = 'Restore failed: ' + (e.message || e); }
+      };
+      const m = modal([h('h2', {}, 'Restore'), fi, ta, msg, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap' },
+        h('button', { onclick: () => m.remove() }, 'Cancel'),
+        h('button', { onclick: async () => { try { ta.value = await navigator.clipboard.readText(); } catch (e) { msg.textContent = 'Paste into the box instead'; ta.focus(); } } }, 'Paste'),
+        h('button', { class: 'primary', onclick: () => run(ta.value) }, 'Restore'))]);
+    } }, 'Restore'))) : null;
   const wrap = h('div', { class: 'wrap setpage' },
     h('h1', {}, 'Settings'),
     accountSec,
@@ -1360,7 +1397,7 @@ function renderSettings() {
       (st.ttsVoice === 'device' || !S.tts) && voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
       (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })()),
     sec('AI',
-      keyRow, modelRow,
+      ...aiRows,
       row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
       row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })())),
     ...enabledLangs().map(dictSection),

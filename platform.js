@@ -130,26 +130,84 @@
     async put(id, blob) { await tx(['blobs', 'blobout'], 'readwrite', (b, o) => { b.put(blob, id); o.put(1, id); }); Sync.soon(); },
   };
 
-  // ---------- Claude (own API key) ----------
-  const KEY = 'anthropicKey';
+  // ---------- AI (own API key: Claude, OpenAI, or any OpenAI-compatible service) ----------
+  const LS = { get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }, set: (k, v) => { try { if (v) localStorage.setItem(k, String(v).trim()); else localStorage.removeItem(k); } catch (e) { /* ignore */ } } };
+  const PROVIDERS = {
+    anthropic: { label: 'Claude', key: 'anthropicKey', model: 'anthropicModel', def: CFG.model || 'claude-haiku-5-5', hint: 'sk-ant-…' },
+    openai: { label: 'OpenAI', key: 'openaiKey', model: 'openaiModel', def: 'gpt-5.4-mini', hint: 'sk-…', base: 'https://api.openai.com/v1' },
+    compat: { label: 'Other (OpenAI-compatible)', key: 'compatKey', model: 'compatModel', def: '', hint: 'API key' },
+  };
+  const AI = {
+    providers: PROVIDERS,
+    provider: () => { const p = LS.get('aiProvider', 'anthropic'); return PROVIDERS[p] ? p : 'anthropic'; },
+    setProvider: (p) => LS.set('aiProvider', PROVIDERS[p] ? p : 'anthropic'),
+    key: (p = AI.provider()) => LS.get(PROVIDERS[p].key),
+    setKey: (p, k) => LS.set(PROVIDERS[p].key, k),
+    model: (p = AI.provider()) => LS.get(PROVIDERS[p].model) || PROVIDERS[p].def,
+    setModel: (p, m) => LS.set(PROVIDERS[p].model, m),
+    base: (p = AI.provider()) => (p === 'compat' ? LS.get('compatBase') : PROVIDERS[p].base || '').replace(/\/+$/, ''),
+    setBase: (b) => LS.set('compatBase', b),
+    // models the key can use (OpenAI-style providers only)
+    async listModels(p = AI.provider()) {
+      if (p === 'anthropic') return ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+      const r = await fetch(AI.base(p) + '/models', { headers: { authorization: 'Bearer ' + AI.key(p) } });
+      if (!r.ok) throw err('models', `Could not list models (${r.status})`);
+      const j = await r.json();
+      let ids = (j.data || []).map((m) => m.id).filter(Boolean);
+      if (p === 'openai') ids = ids.filter((id) => /^(gpt|o\d)/.test(id) && !/(audio|realtime|image|tts|transcribe|search|embedding|instruct)/.test(id));
+      return ids.sort();
+    },
+  };
   let sdkP = null;
-  const getKey = () => { try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; } };
-  async function sample(prompt, opts = {}) {
-    const apiKey = getKey();
-    if (!apiKey) throw err('no_key', 'Add your Claude API key in Settings → AI');
+  const getKey = () => AI.key();
+  async function sampleClaude(prompt) {
+    const apiKey = AI.key('anthropic');
+    if (!apiKey) throw err('no_key', 'Add your API key in Settings → AI');
     sdkP = sdkP || import('./lib/anthropic.mjs');
     const { Anthropic } = await sdkP;
     const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
-    const model = (() => { try { return localStorage.getItem('anthropicModel') || CFG.model || 'claude-haiku-5-5'; } catch (e) { return 'claude-haiku-5-5'; } })();
     const msg = await client.messages.create({
-      model,
+      model: AI.model('anthropic'),
       max_tokens: 2048,
       output_config: { effort: 'low' },
       messages: [{ role: 'user', content: String(prompt) }],
     });
     if (msg.stop_reason === 'refusal') throw err('refusal', 'Claude declined this request');
-    const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-    return { text };
+    return { text: msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim() };
+  }
+  async function sampleChat(p, prompt) {
+    const apiKey = AI.key(p), base = AI.base(p), model = AI.model(p);
+    if (!apiKey) throw err('no_key', 'Add your API key in Settings → AI');
+    if (!base || !model) throw err('no_key', 'Set the service address and model in Settings → AI');
+    const call = async (extra) => {
+      const r = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json' },
+        body: JSON.stringify({ model, messages: [{ role: 'user', content: String(prompt) }], ...extra }),
+      });
+      const j = await r.json().catch(() => ({}));
+      return { ok: r.ok, status: r.status, j };
+    };
+    // OpenAI reasoning models: keep reasoning short; drop options a model doesn't accept
+    let opts = p === 'openai' ? { max_completion_tokens: 4096, reasoning_effort: 'low' } : { max_tokens: 2048 };
+    let res = await call(opts);
+    for (let i = 0; i < 2 && !res.ok && res.status === 400; i++) {
+      const m = String(res.j?.error?.message || '');
+      const bad = Object.keys(opts).find((k) => m.includes(k));
+      if (!bad) break;
+      opts = { ...opts }; delete opts[bad];
+      if (bad === 'max_completion_tokens') opts.max_tokens = 2048;
+      res = await call(opts);
+    }
+    if (!res.ok) throw err('ai', res.j?.error?.message || `AI request failed (${res.status})`);
+    const c = res.j.choices?.[0];
+    if (c?.message?.refusal) throw err('refusal', 'The model declined this request');
+    const t = c?.message?.content;
+    return { text: (Array.isArray(t) ? t.map((x) => x.text || '').join('') : String(t || '')).trim() };
+  }
+  async function sample(prompt) {
+    const p = AI.provider();
+    return p === 'anthropic' ? sampleClaude(prompt) : sampleChat(p, prompt);
   }
 
   // ---------- cloud sync (Supabase REST) ----------
@@ -371,8 +429,8 @@
     standalone: true,
     sync: Sync,
     exportAll, importAll,
-    key: { get: getKey, set: (k) => { try { if (k) localStorage.setItem(KEY, k.trim()); else localStorage.removeItem(KEY); } catch (e) { /* ignore */ } } },
-    model: { get: () => { try { return localStorage.getItem('anthropicModel') || CFG.model || 'claude-haiku-5-5'; } catch (e) { return 'claude-haiku-5-5'; } }, set: (m) => { try { localStorage.setItem('anthropicModel', m); } catch (e) { /* ignore */ } } },
+    ai: AI,
+    key: { get: getKey },
     persist: async () => { try { return await navigator.storage?.persist?.(); } catch (e) { return false; } },
   };
   // ask the browser not to evict this app's storage
