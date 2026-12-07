@@ -2317,8 +2317,9 @@ async function mountRef(v, b, row, stage) {
     st.rch = rch; sel.value = String(rch); runHead.textContent = chs[rch].t || `${rch + 1}`;
     v.refKey = `${v.bookId}-ref-${rch}`;
     const c = chs[rch];
-    flow.replaceChildren(h('h2', { class: 'rch' }, c.t || ''), ...(c.paras || []).filter((p, i) => !(i === 0 && p.trim().toLowerCase() === String(c.t || '').trim().toLowerCase())).map((p) => h('p', {}, p)));
+    flow.replaceChildren(h('h2', { class: 'rch' }, c.t || ''), ...(c.paras || []).map((p, i) => (i === 0 && p.trim().toLowerCase() === String(c.t || '').trim().toLowerCase()) ? null : refPara(p, i)).filter(Boolean));
     style();
+    paintNotes(flow, v.bookId, rch, true);
     st.sp = sp === 'end' ? 1e6 : (sp ?? b.refSp?.[rch] ?? 0);
     layout();
   };
@@ -2338,6 +2339,7 @@ async function mountRef(v, b, row, stage) {
     st.sp = Math.max(0, Math.min(st.sp, st.nsp - 1));
     const dpr = window.devicePixelRatio || 1;
     ink.width = W * dpr; ink.height = pages.clientHeight * dpr;
+    noteBoxes(flow);
     place(0);
   };
   const place = (d, old) => {
@@ -2353,6 +2355,15 @@ async function mountRef(v, b, row, stage) {
     const old = st.sp; st.sp += d; place(d, old); save();
   };
   v.refTurn = turn;
+  // highlights and comments on the reference book (kept per reference chapter)
+  flow.vaCtx = { ref: true, ch: () => st.rch, sp: () => st.sp, title: b.ref.title || '', chTitle: () => chs[st.rch]?.t || '' };
+  v.refPaint = () => paintNotes(flow, v.bookId, st.rch, true);
+  if (TOUCH_DEV) customSelect(v, stage, pages, flow, flow.vaCtx);
+  else {
+    const onSel = () => { if (S.view !== v) { document.removeEventListener('selectionchange', onSel); return; } const sl = getSelection(); if (!sl || sl.isCollapsed || !flow.contains(sl.anchorNode)) return; clearTimeout(st.selT); st.selT = setTimeout(() => selPopover(flow), 350); };
+    document.addEventListener('selectionchange', onSel);
+    pages.addEventListener('click', (e) => { const ns = e.target.closest?.('[data-n]'); if (ns && !hasSel()) notePopover(ns, true); });
+  }
   sel.onchange = () => { show(+sel.value, 0); save(); };
   // handwriting on the reference page (same rules as the main page)
   const redraw = () => {
@@ -2435,8 +2446,32 @@ function penInk(pages, ink, stage, v, keyOf, offOf, redraw) {
   pages.addEventListener('pointerup', end);
   pages.addEventListener('pointercancel', end);
 }
+// before the reference book goes: keep its highlights/comments and handwriting (shown in Notes / Notebook) or delete them
+function refHasNotes(bookId) { return notesOf(bookId).some((n) => n.ref && !n.gone) || [...S.ink.keys()].some((k) => k.startsWith(bookId + '-ref-') && S.ink.get(k)?.length); }
+function retireRefNotes(bookId, keep) {
+  const items = notesOf(bookId);
+  if (items.some((n) => n.ref && !n.gone)) saveNotes(bookId, keep ? items.map((n) => (n.ref && !n.gone ? { ...n, gone: 1 } : n)) : items.filter((n) => !n.ref || n.gone));
+  const tag = '-xref' + Date.now().toString(36) + '-';
+  for (const k of [...S.ink.keys()]) {
+    if (!k.startsWith(bookId + '-ref-') || !S.ink.get(k)?.length) continue;
+    if (keep) { const nk = bookId + tag + k.slice((bookId + '-ref-').length); S.ink.set(nk, S.ink.get(k)); if (S.inkMeta?.has(k)) S.inkMeta.set(nk, S.inkMeta.get(k)); queueWrite('ink-' + nk, inkDoc(nk), true); }
+    S.ink.set(k, []); queueWrite('ink-' + k, { s: [] }, true);
+  }
+}
+function askRefNotes(bookId) {
+  return new Promise((resolve) => {
+    if (!refHasNotes(bookId)) return resolve(true);
+    const m = modal([h('h2', {}, 'Notes on the reference book'),
+      h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap' },
+        h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
+        h('button', { onclick: () => { m.remove(); retireRefNotes(bookId, false); resolve(true); } }, 'Delete notes'),
+        h('button', { class: 'primary', onclick: () => { m.remove(); retireRefNotes(bookId, true); resolve(true); } }, 'Keep notes'))]);
+    m.onclick = null;
+  });
+}
 async function importRefBook(bookId, file) {
   const b = S.books.get(bookId); if (!b) return;
+  if (b.ref && (await askRefNotes(bookId)) == null) return;
   const status = h('p', { class: 'mute' }, 'Reading EPUB…');
   const m = modal([h('h2', {}, 'Reference book'), status]);
   try {
@@ -2493,7 +2528,7 @@ function refRow(id) {
   if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { onclick: () => fi.click() }, '+ Add EPUB')));
   return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference', h('span', { class: 'mute small', style: 'margin-left:10px' }, b.ref.title)),
     h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => matchChapters(id) }, 'Match chapters'), h('button', { onclick: () => fi.click() }, 'Replace'),
-      h('button', { onclick: () => { delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
+      h('button', { onclick: async () => { if ((await askRefNotes(id)) == null) return; delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
 }
 
 // book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back
@@ -2919,7 +2954,16 @@ function selOffsets(range) {
   const a = pos(range.startContainer, range.startOffset), z = pos(range.endContainer, range.endOffset);
   return a && z ? { p1: a.p, s: a.o, p2: z.p, e: z.o } : null;
 }
-function selPopover(flow, custom) {
+// reference paragraphs: one span per word / CJK character so they can be selected and highlighted like the book
+function refPara(p, i) {
+  const pe = h('p', { 'data-p': i });
+  const re = /[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]|[^\s\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]+|\s+/g;
+  let m;
+  while ((m = re.exec(p))) pe.append(h('span', { 'data-o': m.index, class: /\s/.test(m[0][0]) ? 'g' : 'rw' }, m[0]));
+  return pe;
+}
+function selPopover(flow, custom, rctx) {
+  rctx = rctx || custom?.ctx || flow.vaCtx || null;
   document.querySelector('.selpop')?.remove();
   let range, sel;
   if (custom) { range = custom.range; sel = { removeAllRanges: custom.clear }; }
@@ -2930,8 +2974,9 @@ function selPopover(flow, custom) {
   const v = S.view;
   const off = selOffsets(range); if (!off) return;
   const add = (comment) => {
-    const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ch: v.ch, ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), sp: v.sp }]);
-    saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch);
+    const extra = rctx ? { ref: 1, ch: rctx.ch(), sp: rctx.sp(), rt: rctx.title, rct: rctx.chTitle() } : { ch: v.ch, sp: v.sp };
+    const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), ...extra }]);
+    saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); repaintNotes();
   };
   // native selection (desktop): menu below; custom selection (iPad, no system menu): above, below when near the top
   const below = custom ? rect.top < 110 : true;
@@ -2941,10 +2986,10 @@ function selPopover(flow, custom) {
     (() => {
       const ids = [...new Set([...flow.querySelectorAll('span[data-n]')].filter((x) => range.intersectsNode(x)).map((x) => x.dataset.n))];
       if (!ids.length) return h('button', { onclick: () => add('') }, 'Highlight');
-      return h('button', { onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => !ids.includes(x.id))); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch); } }, 'Remove');
+      return h('button', { onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => !ids.includes(x.id))); sel.removeAllRanges(); pop.remove(); repaintNotes(); } }, 'Remove');
     })(),
     h('button', { onclick: () => { const ta = h('textarea', { rows: 8, class: 'ctext', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
-    h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up')));
+    rctx ? null : h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up')));
   document.body.append(pop);
   pop.place = () => {
     const W = pop.offsetWidth, H = pop.offsetHeight;
@@ -2986,7 +3031,7 @@ async function translateSel(text, pop) {
   pop.place?.();
 }
 // iPad: our own word-by-word selection (the system text menu can't be turned off on the web, so system selection is off in the book)
-function customSelect(v, stage, pages, flow) {
+function customSelect(v, stage, pages, flow, ctx) {
   stage.classList.add('cs'); document.documentElement.classList.add('csread');
   // any system selection that still starts in the book (e.g. long-press on a gap) is dropped at once
   const dropNative = () => { if (S.view !== v) { document.removeEventListener('selectionchange', dropNative); document.documentElement.classList.remove('csread'); return; } const sl = getSelection(); if (sl && !sl.isCollapsed && (stage.contains(sl.anchorNode) || sl.anchorNode === document.body || sl.anchorNode === document.documentElement) && !sl.anchorNode?.parentElement?.closest?.('.postit')) sl.removeAllRanges(); };
@@ -3005,7 +3050,7 @@ function customSelect(v, stage, pages, flow) {
     a = z = null; S.csel = null; hl?.clear(); for (const el of flow.querySelectorAll('span.csel')) el.classList.remove('csel'); handles.forEach((x) => x.remove()); handles = [];
     document.querySelector('.selpop')?.remove(); stage.classList.remove('csel');
   };
-  v.clearSel = clear;
+  const prevClear = v.clearSel; v.clearSel = () => { prevClear?.(); clear(); };
   const paint = (withPop) => {
     if (!a) return;
     const r = range(); S.csel = r; hl?.clear(); stage.classList.add('csel');
@@ -3018,7 +3063,7 @@ function customSelect(v, stage, pages, flow) {
     if (!handles.length) handles = ['s', 'e'].map((k) => { const el = h('div', { class: 'cshand ' + k }); el.addEventListener('pointerdown', (e) => grab(e, k, el)); document.body.append(el); return el; });
     Object.assign(handles[0].style, { left: f.left - 9 + 'px', top: f.top - 14 + 'px', height: f.height + 14 + 'px' });
     Object.assign(handles[1].style, { left: l.right - 9 + 'px', top: l.top + 'px', height: l.height + 14 + 'px' });
-    if (withPop) selPopover(flow, { range: r, clear });
+    if (withPop) selPopover(flow, { range: r, clear, ctx });
     else document.querySelector('.selpop')?.remove();
   };
   const grab = (e, k, el) => {
@@ -3034,14 +3079,14 @@ function customSelect(v, stage, pages, flow) {
   };
   pages.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch') return;
-    if (S.csel) { if (!e.target.closest?.('.selpop,.cshand')) { clear(); v.csEnd = Date.now(); } return; }
+    if (S.csel) { if (!e.target.closest?.('.selpop,.cshand')) { v.clearSel(); v.csEnd = Date.now(); } return; }
     const t = e.target.closest?.('span[data-o]'); if (!t || !flow.contains(t)) return;
     tap0 = { x: e.clientX, y: e.clientY, t: Date.now(), el: t };
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
     clearTimeout(timer);
     // hold ~0.5 s: the word lights up; let go now = look it up. Keep holding (1 s) or drag = select text
     timer = setTimeout(() => {
-      start = null; a = z = t.classList.contains('w') ? t : (t.nextElementSibling || t);
+      start = null; a = z = t.classList.contains('w') || t.classList.contains('rw') ? t : (t.nextElementSibling || t);
       const word = a.classList.contains('w') && a.dataset.l ? a : null;
       start = { live: true, id: e.pointerId, word, sel: !word };
       if (word) { word.classList.add('cspress'); timer = setTimeout(() => { if (start?.live && !start.sel) { start.sel = true; word.classList.remove('cspress'); paint(false); } }, 550); }
@@ -3066,9 +3111,15 @@ function customSelect(v, stage, pages, flow) {
   pages.addEventListener('pointerup', end); pages.addEventListener('pointercancel', end);
   pages.addEventListener('contextmenu', (e) => e.preventDefault());
 }
-function paintNotes(flow, bookId, chIdx) {
+function repaintNotes() {
+  const v = S.view; if (v?.name !== 'read') return;
+  const f = document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.reader .flow');
+  if (f) paintNotes(f, v.bookId, v.ch);
+  v.refPaint?.();
+}
+function paintNotes(flow, bookId, chIdx, ref) {
   for (const el of flow.querySelectorAll('.hl,.hlc')) { el.classList.remove('hl', 'hlc'); delete el.dataset.n; }
-  const items = notesOf(bookId).filter((n) => n.ch === chIdx);
+  const items = notesOf(bookId).filter((n) => n.ch === chIdx && !!n.ref === !!ref && !n.gone);
   if (!items.length) { noteBoxes(flow); return; }
   for (const pe of flow.querySelectorAll('p[data-p]')) {
     const p = +pe.dataset.p;
@@ -3114,13 +3165,13 @@ function notePopover(sp, sticky) {
   const n = notesOf(v.bookId).find((x) => x.id === id); if (!n) return;
   const r = sp.getBoundingClientRect();
   const ta = h('textarea', { rows: 6, class: 'ctext', placeholder: 'Comment' }); ta.value = n.c || '';
-  const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.flow'), v.bookId, v.ch); };
+  const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); repaintNotes(); };
   const w = sp.closest('.w') || (sp.classList.contains('w') ? sp : null);
   const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${r.bottom + 8}px` },
     h('blockquote', { class: 'q' }, n.text.length > 160 ? n.text.slice(0, 159) + '…' : n.text),
     ta,
     h('div', { class: 'nprow' },
-      h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); paintNotes(document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.flow'), v.bookId, v.ch); } }, 'Delete'),
+      h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); repaintNotes(); } }, 'Delete'),
       h('button', { class: 'primary small', onclick: () => { save(); pop.remove(); } }, 'Save')));
   if (sticky) pop.dataset.sticky = '1';
   ta.addEventListener('focus', () => { pop.dataset.sticky = '1'; });
@@ -3149,14 +3200,27 @@ function bookNotesRow(bookId) {
   for (const n of recent) row.append(noteCard(bookId, n, true));
   return row;
 }
+function openNote(bookId, n) {
+  const b = S.books.get(bookId); if (!b) return;
+  if (!n.ref) return openReader(bookId, n.ch, n.sp || 0);
+  if (n.gone || !b.ref) return toast('Reference book removed');
+  const nr = b.ref.n || 1; let ch = 0;
+  for (let i = 0; i < b.chapters.length; i++) if (refChFor(b, i, nr) === n.ch) { ch = i; break; }
+  b.refOn = true; b.refSp = { ...(b.refSp || {}), [n.ch]: n.sp || 0 }; queueWrite(bookId, { refOn: true, refSp: b.refSp });
+  go({ name: 'read', bookId, ch, sp: b.pos?.ch === ch ? b.pos.sp : 0 });
+}
+function noteWhere(b, n) {
+  if (n.ref) return `${n.gone ? 'Old reference' : 'Reference'} · ${n.rct || n.ch + 1}`;
+  return `${ROMAN(n.ch + 1)} · ${b?.chapters?.[n.ch]?.t || ''}`;
+}
 function noteCard(bookId, n, compact) {
   const b = S.books.get(bookId);
-  return h('div', { class: 'ncard' + (compact ? ' compact' : '') },
+  return h('div', { class: 'ncard' + (compact ? ' compact' : '') + (n.ref ? ' isref' : '') },
     h('blockquote', { class: 'q' }, n.text.length > 280 ? n.text.slice(0, 279) + '…' : n.text),
     n.c ? h('p', { class: 'ncom' }, '✎ ' + n.c) : null,
-    h('div', { class: 'nfoot' }, h('span', { class: 'small mute' }, `${ROMAN(n.ch + 1)} · ${b?.chapters?.[n.ch]?.t || ''}`),
-      compact ? null : h('button', { class: 'ghost small', 'aria-label': 'Delete note', onclick: () => { saveNotes(bookId, notesOf(bookId).filter((x) => x.id !== n.id)); render(); } }, 'Delete'),
-      h('button', { class: 'ghost small', onclick: () => openReader(bookId, n.ch, n.sp || 0) }, 'Open →')));
+    h('div', { class: 'nfoot' }, h('span', { class: 'small mute' }, noteWhere(b, n)),
+      compact ? null : h('button', { class: 'ghost small', 'aria-label': 'Delete note', onclick: () => confirmBox('Delete this note?', () => { saveNotes(bookId, notesOf(bookId).filter((x) => x.id !== n.id)); render(); }) }, 'Delete'),
+      n.ref && (n.gone || !b?.ref) ? null : h('button', { class: 'ghost small', onclick: () => openNote(bookId, n) }, 'Open →')));
 }
 function renderNotes() {
   const v = S.view, b = S.books.get(v.bookId);
@@ -3164,16 +3228,22 @@ function renderNotes() {
   $app.append(topBar(b.title, () => go({ name: 'book', id: v.bookId })));
   const items = notesOf(v.bookId);
   const nc = items.filter((n) => n.c).length;
-  const shown = items.filter((n) => (v.f === 'comments' ? n.c : true) && (v.ch == null || n.ch === v.ch));
+  const T = v.tags = v.tags || { hl: true, cm: true, orig: true, ref: true };
+  const hasRef = items.some((n) => n.ref);
+  const shown = items.filter((n) => (n.c ? T.cm : T.hl) && (n.ref ? T.ref : T.orig) && (v.ch == null || (!n.ref && n.ch === v.ch)));
   const chSel = h('select', { onchange: () => { v.ch = chSel.value === '' ? null : +chSel.value; render(); } }, h('option', { value: '' }, 'All chapters'), ...b.chapters.map((c, i) => { const o = h('option', { value: i }, `${ROMAN(i + 1)} · ${c.t}`); if (v.ch === i) o.selected = true; return o; }));
+  const tag = (k, t) => h('button', { class: 'tag' + (T[k] ? ' on' : ''), onclick: () => { T[k] = !T[k]; render(); } }, t);
   const side = h('div', { class: 'nside' }, h('p', { class: 'small mute' }, b.title), h('h1', {}, 'Notes'), h('p', { class: 'mute' }, `${items.length} highlights / ${nc} with comments`),
-    h('div', { class: 'seg' }, h('button', { class: v.f !== 'comments' ? 'on' : '', onclick: () => { v.f = 'all'; render(); } }, 'All'), h('button', { class: v.f === 'comments' ? 'on' : '', onclick: () => { v.f = 'comments'; render(); } }, 'Comments')), chSel);
+    h('div', { class: 'tags2' }, tag('hl', 'Highlights'), tag('cm', 'Comments')),
+    hasRef || b.ref ? h('div', { class: 'tags2' }, tag('orig', 'Original'), tag('ref', 'Reference')) : null,
+    chSel);
   const main = h('div', { class: 'nmain' });
-  const byCh = new Map();
-  for (const n of shown) { if (!byCh.has(n.ch)) byCh.set(n.ch, []); byCh.get(n.ch).push(n); }
-  for (const chI of [...byCh.keys()].sort((a, b2) => b2 - a)) {
-    main.append(h('h2', {}, `${ROMAN(chI + 1)} · ${b.chapters[chI]?.t || ''}`));
-    for (const n of byCh.get(chI).sort((a, b2) => a.p1 - b2.p1 || a.s - b2.s)) main.append(noteCard(v.bookId, n, false));
+  const groups = new Map();
+  for (const n of shown) { const g = n.ref ? 'r|' + (n.gone ? 1 : 0) + '|' + (n.rt || '') + '|' + String(n.ch).padStart(4, '0') : 'o|' + String(n.ch).padStart(4, '0'); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(n); }
+  for (const g of [...groups.keys()].sort()) {
+    const list = groups.get(g), n0 = list[0];
+    main.append(h('h2', {}, n0.ref ? `${n0.gone ? 'Old reference' : 'Reference'} · ${n0.rct || n0.ch + 1}` : `${ROMAN(n0.ch + 1)} · ${b.chapters[n0.ch]?.t || ''}`));
+    for (const n of list.sort((a, b2) => a.p1 - b2.p1 || a.s - b2.s)) main.append(noteCard(v.bookId, n, false));
   }
   if (!shown.length) main.append(h('p', { class: 'mute' }, '—'));
   $app.append(h('div', { class: 'wrap notes' }, side, main));
@@ -3182,6 +3252,7 @@ function renderNotes() {
 // ---------- notebook: kept handwriting pages and post-its, outside the book ----------
 function inkKeyParts(key) {
   let m = key.match(/^(.*)-ref-(\d+)$/); if (m) return { bookId: m[1], ref: true, ch: +m[2] };
+  m = key.match(/^(.*)-xref[0-9a-z]+-(\d+)$/); if (m) return { bookId: m[1], ref: true, old: true, ch: +m[2] };
   m = key.match(/^(.*)-(\d+)$/); return m ? { bookId: m[1], ref: false, ch: +m[2] } : null;
 }
 function strokeThumb(strokes, box, W) {
@@ -3234,6 +3305,7 @@ function renderNotebook() {
   const grid = h('div', { class: 'nbgrid' });
   const open = (x) => {
     const b = S.books.get(x.bookId); if (!b) return toast('Book deleted');
+    if (x.old) return toast('Reference book removed');
     if (x.ref) {
       const n = b.ref?.n || 1; let ch = 0;
       for (let i = 0; i < b.chapters.length; i++) if (refChFor(b, i, n) === x.ch) { ch = i; break; }
@@ -3243,7 +3315,7 @@ function renderNotebook() {
     go({ name: 'read', bookId: x.bookId, ch: x.ch, sp: x.sp });
   };
   for (const x of shown) {
-    const chT = x.ref ? `Reference · ${x.ch + 1}` : `${ROMAN(x.ch + 1)} · ${x.b?.chapters?.[x.ch]?.t || ''}`;
+    const chT = x.old ? `Old reference · ${x.ch + 1}` : x.ref ? `Reference · ${x.ch + 1}` : `${ROMAN(x.ch + 1)} · ${x.b?.chapters?.[x.ch]?.t || ''}`;
     let pic, del;
     if (x.kind === 'ink') {
       const box = x.m?.step ? { x: x.sp * x.m.step, y: 0, w: Math.min(x.m.w, x.m.step), h: x.m.h } : bboxOf(x.list);
