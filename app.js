@@ -143,6 +143,16 @@ async function runQueue(docId, q) {
 }
 
 const bootStep = (t) => { const el = document.getElementById('bootStep'); if (el) el.textContent = t; };
+// a Chinese font file you upload (e.g. KingHwa OldSong) is kept with your data and used for Chinese text when reading
+async function loadZhFont() {
+  const f = settings().zhFont;
+  if (!f?.id || S.zhFontId === f.id) return;
+  try {
+    const buf = await (await fetch('_blob/' + f.id)).arrayBuffer();
+    const face = new FontFace('VA Zh', buf);
+    await face.load(); document.fonts.add(face); S.zhFontId = f.id;
+  } catch (e) { console.warn('zh font', e); }
+}
 function initTts() {
   window.claude.use('tts').then((t) => { const same = S.tts === t; S.tts = t; if (!t || same) return; try { t.onState?.((x) => { S.ttsState = x?.state; S.ttsReason = x?.reason; if (x?.state && x.state !== 'idle') S.ttsStarted = Date.now(); document.body.classList.toggle('speaking', !!x?.state && x.state !== 'idle'); }); } catch (e) { /* ignore */ } }).catch((e) => { S.ttsErr = e?.code || e?.name || 'unavailable'; });
 }
@@ -1440,6 +1450,17 @@ function renderSettings() {
     accountSec,
     sec('Languages', ...langRows),
     sec('Appearance',
+      (() => {
+        const f = st.zhFont;
+        const fi = h('input', { type: 'file', accept: '.ttf,.otf,.woff,.woff2,font/*', style: 'display:none', onchange: async () => {
+          const file = fi.files[0]; fi.value = ''; if (!file) return;
+          toast('Saving font…');
+          try { const buf = await file.arrayBuffer(); await new FontFace('VA Zh test', buf).load(); const r = await S.assets.upload(new Blob([buf], { type: file.type || 'font/ttf' })); saveSettings({ zhFont: { id: r.id, name: file.name.replace(/\.[^.]+$/, '').slice(0, 60) } }); await loadZhFont(); toast('Chinese font set'); render(); }
+          catch (e) { toast('Not a usable font file'); }
+        } });
+        return h('div', { class: 'setrow' }, h('span', {}, 'Chinese font', h('span', { class: 'mute small', style: 'margin-left:10px' }, f?.name || 'Noto Serif SC')),
+          h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, f ? 'Replace' : 'Upload'), f ? h('button', { onclick: () => { saveSettings({ zhFont: null }); S.zhFontId = null; toast('Using Noto Serif SC after reload'); render(); } }, 'Remove') : null));
+      })(),
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })())),
     sec('Learning',
       row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
@@ -2572,7 +2593,10 @@ const hasSel = () => { const s2 = getSelection(); return s2 && !s2.isCollapsed &
 function applyReadStyle(stage, flow) {
   const rs = rset();
   stage.className = `reader bg-${rbg()}` + (stage.classList.contains('dual') ? ' dual' : '');
-  const fam = { Literata: "Literata,Georgia,'Noto Serif SC',serif", Garamond: "'EB Garamond',Garamond,Georgia,serif", Raleway: "Raleway,sans-serif" }[rs.font] || 'Literata,serif';
+  // Latin face first; Chinese falls through to an old-style Song (your uploaded font, an installed KingHwa OldSong, then Noto Serif SC)
+  loadZhFont();
+  const ZH = "'VA Zh','KingHwa_OldSong','京华老宋体','Noto Serif SC','Songti SC',serif";
+  const fam = { Literata: 'Literata,Georgia,' + ZH, Garamond: "'EB Garamond',Garamond,Georgia," + ZH, Raleway: "Raleway,'Noto Sans SC',sans-serif" }[rs.font] || 'Literata,' + ZH;
   flow.style.fontFamily = fam;
   flow.style.fontSize = rs.size + 'px';
   flow.style.lineHeight = { tight: 1.45, normal: 1.65, loose: 1.9 }[rs.lh] || 1.65;
