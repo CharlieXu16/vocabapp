@@ -383,8 +383,10 @@ html.dark .toast{background:#1E1E1E;border:1px solid rgba(255,255,255,.2)}
 /* pen: no text selection while writing */
 .reader.pen .flow,.reader.pen .flow *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .pages{-webkit-touch-callout:none}
-.top button.eraser{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
-.top button.eraser.on{opacity:1;background:var(--fill);color:var(--onink);border-radius:999px}
+.rfoot{position:relative}
+.rfoot button.eraser{position:absolute;left:max(3vw,14px);top:50%;transform:translateY(-50%);opacity:.6}
+button.eraser{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button.eraser.on{opacity:1;background:var(--fill);color:var(--onink);border-radius:999px}
 .inkthumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px;margin-top:8px}
 .inkthumb{display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .ithumb{position:relative;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--rbg,var(--bg))}
@@ -398,11 +400,10 @@ html.dark .toast{background:#1E1E1E;border:1px solid rgba(255,255,255,.2)}
 .rpane{flex:1;display:flex;flex-direction:column;min-width:0;position:relative;overflow:hidden}
 .reader.dual .rref{border-left:1px solid color-mix(in srgb,var(--rfg) 12%,transparent)}
 .reader.dual .pages{margin:24px max(3vw,18px) 0}
-.refhead{position:relative;display:flex;justify-content:center;padding:14px 16px 0;cursor:pointer}
-.runhead{font:italic 13px/1.4 Literata,Georgia,'Noto Serif SC',serif;opacity:.45;letter-spacing:.02em;max-width:80%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.refhead{position:absolute;right:max(3vw,14px);top:50%;transform:translateY(-50%);display:flex;cursor:pointer;max-width:34%}
+.runhead{font:italic 12px/1.4 Literata,Georgia,'Noto Serif SC',serif;opacity:.45;letter-spacing:.02em;max-width:min(220px,26vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .refhead:hover .runhead{opacity:.75}
 .refsel{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;font-size:16px}
-.reader.dual .rpane:not(.rref) .pages{margin-top:43px}
 .rflow{text-align:justify}
 .rflow p{text-indent:2em}
 button.icon.on{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent)}
@@ -422,6 +423,8 @@ button.icon.on{opacity:1;background:color-mix(in srgb,currentColor 10%,transpare
 .top.rtop button{color:inherit}
 button.danger{opacity:.6}
 button.danger:hover{opacity:1}
+.top.rtop.autohide{position:fixed;left:0;right:0;top:0;z-index:20;transform:translateY(-102%);transition:transform .22s ease,box-shadow .22s;box-shadow:none}
+.top.rtop.autohide.show{transform:none;box-shadow:0 6px 24px rgba(0,0,0,.08)}
 </style>
 
 </head>

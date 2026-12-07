@@ -1748,9 +1748,7 @@ function inkThumb(key, sp, step) {
   const g = cv.getContext('2d');
   g.translate(-sp * step, 0); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
   for (const st of S.ink.get(key) || []) {
-    g.lineWidth = Math.max(2, st[0] / 10); g.beginPath(); g.moveTo(st[1], st[2]);
-    for (let i = 3; i < st.length; i += 2) g.lineTo(st[i], st[i + 1]);
-    g.stroke();
+    g.lineWidth = Math.max(2, st[0] / 10); smoothStroke(g, st);
   }
   inner.append(cv);
   box.append(inner);
@@ -1802,8 +1800,8 @@ async function renderReader() {
   const dualBtn = b.ref ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
-  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, erBtn, postBtn, dualBtn, rdBox, aa, fsBtn), true);
-  tb.classList.add('rtop');
+  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, postBtn, dualBtn, rdBox, aa, fsBtn), true);
+  tb.classList.add('rtop', 'autohide');
   $app.append(tb);
   const stage = h('div', { class: `reader bg-${rbg()}` });
   const flow = h('div', { class: 'flow', lang: LANG });
@@ -1815,13 +1813,27 @@ async function renderReader() {
   const erUp = (e) => { if (!erDown) return; const tap = Date.now() - erDown < 300; erDown = 0; if (tap) erLock = !erLock; v.eraser = erLock; erSet(); };
   erBtn.addEventListener('pointerup', erUp); erBtn.addEventListener('pointercancel', erUp);
   erBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-  const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
+  const foot = h('div', { class: 'rfoot' }, erBtn, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
   const ink = h('canvas', { class: 'ink' });
+  try { ink.getContext('2d', { desynchronized: true }); } catch (_) { /* ignore */ }
   pages.append(ink);
   const mainPane = h('div', { class: 'rpane' }, pages, foot);
   const row = h('div', { class: 'rrow' }, mainPane);
   stage.append(row);
   if (v.dual) stage.classList.add('dual');
+  // the top bar hides while reading; a finger (or mouse) tap in the top strip brings it back over the page for a while
+  const barShow = (on) => {
+    clearTimeout(v.barT);
+    tb.classList.toggle('show', on);
+    if (on) v.barT = setTimeout(function hideLater() { if (document.querySelector('.rpop') || tb.matches(':hover')) { v.barT = setTimeout(hideLater, 1500); return; } tb.classList.remove('show'); }, 4000);
+  };
+  v.barShow = barShow;
+  stage.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'pen') return;
+    const r = stage.getBoundingClientRect();
+    if (e.clientY - r.top < 44 && !e.target.closest?.('button,select,.postit,.rpop')) barShow(!tb.classList.contains('show'));
+  });
+  stage.addEventListener('mousemove', (e) => { if (e.clientY - stage.getBoundingClientRect().top < 18 && !tb.classList.contains('show')) barShow(true); });
   $app.append(stage);
   if (v.dual) mountRef(v, b, row, stage);
   mountPostits(v, b, stage);
@@ -1893,10 +1905,7 @@ async function renderReader() {
     g.lineCap = 'round'; g.lineJoin = 'round';
     g.strokeStyle = inkColor();
     for (const st of S.ink.get(inkKey) || []) {
-      g.lineWidth = st[0] / 10; g.beginPath(); g.moveTo(st[1], st[2]);
-      for (let i = 3; i < st.length; i += 2) g.lineTo(st[i], st[i + 1]);
-      if (st.length === 3) g.lineTo(st[1] + 0.1, st[2]);
-      g.stroke();
+      g.lineWidth = st[0] / 10; smoothStroke(g, st);
     }
   };
   v.redrawInk = () => { redrawInk(); v.refRedraw?.(); };
@@ -1922,24 +1931,26 @@ async function renderReader() {
   pages.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'pen') return;
     e.preventDefault(); getSelection()?.removeAllRanges(); stage.classList.add('pen');
-    if (v.eraser) { erasing = []; eraseAt(e); return; }
+    if (v.eraser || (e.buttons & 32)) { erasing = []; eraseAt(e); return; }
     try { pages.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or lost pointer */ }
     const r = pages.getBoundingClientRect();
     cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), Math.round(e.clientX - r.left + v.sp * v.step), Math.round(e.clientY - r.top)];
+    const g0 = ink.getContext('2d'), d0 = window.devicePixelRatio || 1; g0.setTransform(d0, 0, 0, d0, 0, 0); g0.fillStyle = inkColor(); g0.beginPath(); g0.arc(cur[1] - v.sp * v.step, cur[2], cur[0] / 20, 0, 7); g0.fill();
   });
   pages.addEventListener('pointermove', (e) => {
     if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
     if (!cur || e.pointerType !== 'pen') return;
     e.preventDefault();
-    const r = pages.getBoundingClientRect();
-    const x = Math.round(e.clientX - r.left + v.sp * v.step), y = Math.round(e.clientY - r.top);
-    const lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-    if (Math.abs(x - lx) + Math.abs(y - ly) < 2) return;
-    cur.push(x, y);
-    const g = ink.getContext('2d');
-    g.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
-    g.beginPath(); g.moveTo(lx - v.sp * v.step, ly); g.lineTo(x - v.sp * v.step, y);
-    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.strokeStyle = inkColor(); g.stroke();
+    const r = pages.getBoundingClientRect(), o = v.sp * v.step;
+    const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1;
+    g.setTransform(dpr, 0, 0, dpr, -o * dpr, 0);
+    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+    for (const ev of penSamples(e)) {
+      const x = Math.round((ev.clientX - r.left + o) * 2) / 2, y = Math.round((ev.clientY - r.top) * 2) / 2;
+      const lx = cur[cur.length - 2], ly = cur[cur.length - 1];
+      if (Math.abs(x - lx) + Math.abs(y - ly) < 1) continue;
+      cur.push(x, y); smoothTail(g, cur);
+    }
   });
   const endStroke = (e) => {
     if (erasing && e.pointerType === 'pen') {
@@ -2024,6 +2035,24 @@ async function renderReader() {
   // long-press selection -> popover
   document.onselectionchange = () => { if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
 }
+// ---------- smooth handwriting: every pen sample the screen saw (coalesced), drawn as curves through midpoints ----------
+function penSamples(e) { try { const c = e.getCoalescedEvents?.(); if (c && c.length) return c; } catch (_) { /* ignore */ } return [e]; }
+function smoothStroke(g, st) {
+  const n = (st.length - 1) / 2;
+  g.beginPath(); g.moveTo(st[1], st[2]);
+  if (n === 1) { g.lineTo(st[1] + 0.1, st[2]); g.stroke(); return; }
+  for (let i = 1; i < n - 1; i++) { const x = st[1 + 2 * i], y = st[2 + 2 * i], nx = st[3 + 2 * i], ny = st[4 + 2 * i]; g.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2); }
+  g.lineTo(st[st.length - 2], st[st.length - 1]);
+  g.stroke();
+}
+// draw only the newest piece of a stroke while the pen moves
+function smoothTail(g, st) {
+  const n = (st.length - 1) / 2; if (n < 2) return;
+  const P = (i) => [st[1 + 2 * i], st[2 + 2 * i]];
+  const [ax, ay] = P(n - 2), [bx, by] = P(n - 1);
+  const start = n >= 3 ? (() => { const [px, py] = P(n - 3); return [(px + ax) / 2, (py + ay) / 2]; })() : [ax, ay];
+  g.beginPath(); g.moveTo(start[0], start[1]); g.quadraticCurveTo(ax, ay, (ax + bx) / 2, (ay + by) / 2); g.stroke();
+}
 // ---------- post-it notes: drag, resize, write with the Pencil (the note grows as you write) or type ----------
 const ICON_FS = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
 const ICON_POST = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 4h16v11l-5 5H4z"/><path d="M15 20v-5h5"/></svg>';
@@ -2066,7 +2095,7 @@ function mountPostits(v, b, stage) {
       const g = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
       g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1A1A1A';
-      for (const st of n.s || []) { g.lineWidth = st[0] / 10; g.beginPath(); g.moveTo(st[1], st[2]); for (let i = 3; i < st.length; i += 2) g.lineTo(st[i], st[i + 1]); if (st.length === 3) g.lineTo(st[1] + 0.1, st[2]); g.stroke(); }
+      for (const st of n.s || []) { g.lineWidth = st[0] / 10; smoothStroke(g, st); }
     };
     requestAnimationFrame(size);
     // Pencil writes; a finger scrolls or types
@@ -2089,10 +2118,13 @@ function mountPostits(v, b, stage) {
       e.preventDefault();
       const [x, y] = pt(e);
       if (cur === 'erase') { const before = (n.s || []).length; n.s = (n.s || []).filter((st) => { for (let i = 1; i < st.length; i += 2) if (Math.abs(st[i] - x) < 12 && Math.abs(st[i + 1] - y) < 12) return false; return true; }); if (n.s.length !== before) { paint(); savePostits(v.bookId); } return; }
-      const lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-      if (Math.abs(x - lx) + Math.abs(y - ly) < 2) return;
-      cur.push(x, y);
-      const g = cv.getContext('2d'); g.beginPath(); g.moveTo(lx, ly); g.lineTo(x, y); g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.strokeStyle = '#1A1A1A'; g.stroke();
+      const g = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1A1A1A';
+      for (const ev of penSamples(e)) {
+        const [px, py] = pt(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
+        if (Math.abs(px - lx) + Math.abs(py - ly) < 1) continue;
+        cur.push(px, py); smoothTail(g, cur);
+      }
       // continuous writing: extend the page and follow the pen down
       if (y > (n.ih || 0) - 50) { n.ih = (n.ih || 0) + 200; const keep = cur; size(); cur = keep; }
     });
@@ -2144,7 +2176,8 @@ async function mountRef(v, b, row, stage) {
   const pages = h('div', { class: 'pages rpg' }, flow, ink);
   const pgLabel = h('span', { class: 'pg' });
   const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page (reference)', () => turn(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page (reference)', () => turn(1)));
-  const pane = h('div', { class: 'rpane rref' }, h('label', { class: 'refhead' }, runHead, sel), pages, foot);
+  foot.append(h('label', { class: 'refhead' }, runHead, sel));
+  const pane = h('div', { class: 'rpane rref' }, pages, foot);
   row.append(pane);
   flow.append(h('p', { class: 'mute' }, 'Loading…'));
   let data;
@@ -2203,10 +2236,7 @@ async function mountRef(v, b, row, stage) {
     g.setTransform(dpr, 0, 0, dpr, -st.sp * st.step * dpr, 0);
     g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
     for (const s2 of S.ink.get(v.refKey) || []) {
-      g.lineWidth = s2[0] / 10; g.beginPath(); g.moveTo(s2[1], s2[2]);
-      for (let i = 3; i < s2.length; i += 2) g.lineTo(s2[i], s2[i + 1]);
-      if (s2.length === 3) g.lineTo(s2[1] + 0.1, s2[2]);
-      g.stroke();
+      g.lineWidth = s2[0] / 10; smoothStroke(g, s2);
     }
   };
   v.refRedraw = redraw;
@@ -2249,7 +2279,7 @@ function penInk(pages, ink, stage, v, keyOf, offOf, redraw) {
     if (e.pointerType !== 'pen') return;
     v.lastPen = Date.now();
     e.preventDefault(); e.stopPropagation(); getSelection()?.removeAllRanges(); stage.classList.add('pen');
-    if (v.eraser) { erasing = []; eraseAt(e); return; }
+    if (v.eraser || (e.buttons & 32)) { erasing = []; eraseAt(e); return; }
     try { pages.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), ...pt(e)];
   });
@@ -2257,13 +2287,14 @@ function penInk(pages, ink, stage, v, keyOf, offOf, redraw) {
     if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
     if (!cur || e.pointerType !== 'pen') return;
     e.preventDefault();
-    const [x, y] = pt(e), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-    if (Math.abs(x - lx) + Math.abs(y - ly) < 2) return;
-    cur.push(x, y);
     const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1, o = offOf();
-    g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.beginPath(); g.moveTo(lx - o, ly); g.lineTo(x - o, y);
-    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.strokeStyle = inkColor(); g.stroke();
+    g.setTransform(dpr, 0, 0, dpr, -o * dpr, 0);
+    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+    for (const ev of penSamples(e)) {
+      const [x, y] = pt(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
+      if (Math.abs(x - lx) + Math.abs(y - ly) < 1) continue;
+      cur.push(x, y); smoothTail(g, cur);
+    }
   });
   const end = (e) => {
     const key = keyOf();
