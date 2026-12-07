@@ -1815,8 +1815,8 @@ async function renderReader() {
   erBtn.addEventListener('contextmenu', (e) => e.preventDefault());
   const foot = h('div', { class: 'rfoot' }, erBtn, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
   const ink = h('canvas', { class: 'ink' });
-  try { ink.getContext('2d', { desynchronized: true }); } catch (_) { /* ignore */ }
   pages.append(ink);
+  const live = makeLive(pages);
   const mainPane = h('div', { class: 'rpane' }, pages, foot);
   const row = h('div', { class: 'rrow' }, mainPane);
   stage.append(row);
@@ -1935,22 +1935,20 @@ async function renderReader() {
     try { pages.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or lost pointer */ }
     const r = pages.getBoundingClientRect();
     cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), Math.round(e.clientX - r.left + v.sp * v.step), Math.round(e.clientY - r.top)];
-    const g0 = ink.getContext('2d'), d0 = window.devicePixelRatio || 1; g0.setTransform(d0, 0, 0, d0, 0, 0); g0.fillStyle = inkColor(); g0.beginPath(); g0.arc(cur[1] - v.sp * v.step, cur[2], cur[0] / 20, 0, 7); g0.fill();
+    live.draw(cur, v.sp * v.step, inkColor());
   });
   pages.addEventListener('pointermove', (e) => {
     if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
     if (!cur || e.pointerType !== 'pen') return;
     e.preventDefault();
     const r = pages.getBoundingClientRect(), o = v.sp * v.step;
-    const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1;
-    g.setTransform(dpr, 0, 0, dpr, -o * dpr, 0);
-    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+    const xy = (ev) => [Math.round((ev.clientX - r.left + o) * 4) / 4, Math.round((ev.clientY - r.top) * 4) / 4];
     for (const ev of penSamples(e)) {
-      const x = Math.round((ev.clientX - r.left + o) * 2) / 2, y = Math.round((ev.clientY - r.top) * 2) / 2;
-      const lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-      if (Math.abs(x - lx) + Math.abs(y - ly) < 1) continue;
-      cur.push(x, y); smoothTail(g, cur);
+      const [x, y] = xy(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
+      if (Math.abs(x - lx) + Math.abs(y - ly) < 0.75) continue;
+      cur.push(x, y);
     }
+    live.draw(cur, o, inkColor(), penPredicted(e, xy));
   });
   const endStroke = (e) => {
     if (erasing && e.pointerType === 'pen') {
@@ -1960,6 +1958,7 @@ async function renderReader() {
     }
     if (!cur || e.pointerType !== 'pen') return;
     const st = cur; cur = null;
+    live.clear();
     S.ink.set(inkKey, (S.ink.get(inkKey) || []).concat([st]));
     S.undo.push({ ink: inkKey, changes: [], label: 'Ink' });
     (S.inkPend = S.inkPend || new Map()).set(inkKey, (S.inkPend.get(inkKey) || new Set()).add(st));
@@ -2036,6 +2035,29 @@ async function renderReader() {
   document.onselectionchange = () => { if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
 }
 // ---------- smooth handwriting: every pen sample the screen saw (coalesced), drawn as curves through midpoints ----------
+// the stroke being written is redrawn whole on its own layer each frame (clean edges), with the pen's predicted next points to cut lag
+function makeLive(host) {
+  const cv = h('canvas', { class: 'live' });
+  let g = null; try { g = cv.getContext('2d', { desynchronized: true }); } catch (_) { /* ignore */ }
+  g = g || cv.getContext('2d');
+  host.append(cv);
+  let raf = 0, job = null;
+  const frame = () => {
+    raf = 0; if (!job) return;
+    const { st, off, color, pred } = job, dpr = window.devicePixelRatio || 1;
+    const W = Math.round(host.clientWidth * dpr), H = Math.round((job.h || host.clientHeight) * dpr);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; if (job.h) cv.style.height = job.h + 'px'; }
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+    g.setTransform(dpr, 0, 0, dpr, -off * dpr, 0);
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = color; g.lineWidth = st[0] / 10;
+    smoothStroke(g, pred && pred.length ? st.concat(pred) : st);
+  };
+  return {
+    draw(st, off, color, pred, hh) { job = { st, off, color, pred, h: hh }; if (!raf) raf = requestAnimationFrame(frame); },
+    clear() { job = null; cancelAnimationFrame(raf); raf = 0; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); },
+  };
+}
+function penPredicted(e, toXY) { try { const p = e.getPredictedEvents?.() || []; const out = []; for (const ev of p.slice(0, 3)) { const [x, y] = toXY(ev); out.push(x, y); } return out; } catch (_) { return []; } }
 function penSamples(e) { try { const c = e.getCoalescedEvents?.(); if (c && c.length) return c; } catch (_) { /* ignore */ } return [e]; }
 function smoothStroke(g, st) {
   const n = (st.length - 1) / 2;
@@ -2080,6 +2102,7 @@ function mountPostits(v, b, stage) {
     ta.value = n.text || '';
     const cv = h('canvas', { class: 'piink' });
     const body = h('div', { class: 'pibody' }, ta, cv);
+    const live = makeLive(body);
     const grip = h('div', { class: 'pigrip', 'aria-label': 'Resize' });
     el.append(bar, body, grip);
     // ink canvas covers the written height; it grows when you write near the bottom
@@ -2100,7 +2123,7 @@ function mountPostits(v, b, stage) {
     requestAnimationFrame(size);
     // Pencil writes; a finger scrolls or types
     let cur = null;
-    const pt = (e) => { const r = cv.getBoundingClientRect(); return [Math.round(e.clientX - r.left), Math.round(e.clientY - r.top)]; };
+    const pt = (e) => { const r = cv.getBoundingClientRect(); return [Math.round((e.clientX - r.left) * 4) / 4, Math.round((e.clientY - r.top) * 4) / 4]; };
     body.addEventListener('touchstart', (e) => { if ([...e.touches].some((t) => t.touchType === 'stylus')) e.preventDefault(); }, { passive: false });
     // finger or mouse: type with the keyboard; Pencil: handwriting only (the text box is never under the pen, so iPad Scribble can't turn ink into text)
     let lastType = '';
@@ -2118,20 +2141,19 @@ function mountPostits(v, b, stage) {
       e.preventDefault();
       const [x, y] = pt(e);
       if (cur === 'erase') { const before = (n.s || []).length; n.s = (n.s || []).filter((st) => { for (let i = 1; i < st.length; i += 2) if (Math.abs(st[i] - x) < 12 && Math.abs(st[i + 1] - y) < 12) return false; return true; }); if (n.s.length !== before) { paint(); savePostits(v.bookId); } return; }
-      const g = cv.getContext('2d'), dpr = window.devicePixelRatio || 1;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1A1A1A';
       for (const ev of penSamples(e)) {
         const [px, py] = pt(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-        if (Math.abs(px - lx) + Math.abs(py - ly) < 1) continue;
-        cur.push(px, py); smoothTail(g, cur);
+        if (Math.abs(px - lx) + Math.abs(py - ly) < 0.75) continue;
+        cur.push(px, py);
       }
+      live.draw(cur, 0, '#1A1A1A', penPredicted(e, pt), n.ih);
       // continuous writing: extend the page and follow the pen down
       if (y > (n.ih || 0) - 50) { n.ih = (n.ih || 0) + 200; const keep = cur; size(); cur = keep; }
     });
     const end = (e) => {
       if (!cur || e.pointerType !== 'pen') return;
       if (cur !== 'erase') {
-        n.s = (n.s || []).concat([cur]); paint();
+        live.clear(); n.s = (n.s || []).concat([cur]); paint();
         // after the stroke, bring the fresh space into view so writing can continue below
         const yMax = Math.max(...cur.filter((_, i) => i > 1 && i % 2 === 0));
         if (yMax > body.scrollTop + body.clientHeight - 70) body.scrollTo({ top: yMax - body.clientHeight + 140, behavior: 'smooth' });
@@ -2260,10 +2282,11 @@ async function mountRef(v, b, row, stage) {
 // Apple Pencil strokes on one pane: pen only, flow coordinates, kept until you leave (then "Keep handwriting?")
 function penInk(pages, ink, stage, v, keyOf, offOf, redraw) {
   let cur = null, erasing = null;
+  const live = makeLive(pages);
   const stylus = (e) => [...(e.touches || [])].some((t) => t.touchType === 'stylus');
   pages.addEventListener('touchstart', (e) => { if (stylus(e)) { e.preventDefault(); stage.classList.add('pen'); } }, { passive: false });
   pages.addEventListener('touchmove', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
-  const pt = (e) => { const r = pages.getBoundingClientRect(); return [Math.round(e.clientX - r.left + offOf()), Math.round(e.clientY - r.top)]; };
+  const pt = (e) => { const r = pages.getBoundingClientRect(); return [Math.round((e.clientX - r.left + offOf()) * 4) / 4, Math.round((e.clientY - r.top) * 4) / 4]; };
   const eraseAt = (e) => {
     const [x, y] = pt(e), R = 14, key = keyOf();
     const all = S.ink.get(key) || [];
@@ -2282,25 +2305,25 @@ function penInk(pages, ink, stage, v, keyOf, offOf, redraw) {
     if (v.eraser || (e.buttons & 32)) { erasing = []; eraseAt(e); return; }
     try { pages.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), ...pt(e)];
+    live.draw(cur, offOf(), inkColor());
   });
   pages.addEventListener('pointermove', (e) => {
     if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
     if (!cur || e.pointerType !== 'pen') return;
     e.preventDefault();
-    const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1, o = offOf();
-    g.setTransform(dpr, 0, 0, dpr, -o * dpr, 0);
-    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
     for (const ev of penSamples(e)) {
       const [x, y] = pt(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
-      if (Math.abs(x - lx) + Math.abs(y - ly) < 1) continue;
-      cur.push(x, y); smoothTail(g, cur);
+      if (Math.abs(x - lx) + Math.abs(y - ly) < 0.75) continue;
+      cur.push(x, y);
     }
+    live.draw(cur, offOf(), inkColor(), penPredicted(e, pt));
   });
   const end = (e) => {
     const key = keyOf();
     if (erasing && e.pointerType === 'pen') { const er = erasing; erasing = null; if (er.length) { S.undo.push({ ink: key, erased: er, changes: [], label: 'Erase' }); if (er.saved) saveInk(key, true); refreshUndo(); } return; }
     if (!cur || e.pointerType !== 'pen') return;
     const s2 = cur; cur = null;
+    live.clear();
     S.ink.set(key, (S.ink.get(key) || []).concat([s2]));
     S.undo.push({ ink: key, changes: [], label: 'Ink' });
     (S.inkPend = S.inkPend || new Map()).set(key, (S.inkPend.get(key) || new Set()).add(s2));
@@ -2403,8 +2426,9 @@ function flipPage(pages, flow, oldSp, newSp, step, d) {
   setTimeout(end, 1200);
 }
 // soft page curl: drag a page corner with a finger (or mouse); the fold follows the pointer
-function pageCurl(pages, flow, v, d, startX, startY) {
+function pageCurl(pages, flow, v, d, startX, startY, flowUnder) {
   flipCleanup?.();
+  if (flowUnder) flow.style.transition = 'none';
   const fr = paperFrame(pages);
   const W = fr.SW, H = fr.SH, two = fr.W >= 760, half = two ? W / 2 : W;
   startX += fr.ox; startY += fr.oy;
@@ -2427,10 +2451,15 @@ function pageCurl(pages, flow, v, d, startX, startY) {
     }
     return out;
   };
-  const under = region(newSp), still = region(oldSp), front = region(oldSp);
+  // fewer copies of the chapter = smoother: the live text is the page underneath when it already shows the new page,
+  // and the resting half and the turning page share one copy (two shapes in one clip path)
+  const under = flowUnder ? h('div', { style: 'display:none' }) : region(newSp), still = h('div', { style: 'display:none' }), front = region(oldSp);
+  for (const el of [under, front]) { el.style.willChange = 'clip-path'; el.style.contain = 'strict'; }
   const back = two ? region(newSp) : h('div', { style: `position:absolute;top:0;left:0;width:${W}px;height:${H}px;background:var(--rbg);transform-origin:0 0` });
   under.style.clipPath = poly(rect(R[0], R[1]));
-  if (two) still.style.clipPath = poly(fwd ? rect(0, spineX) : rect(spineX, W)); else still.style.display = 'none';
+  const stillPts = two ? (fwd ? rect(0, spineX) : rect(spineX, W)) : [];
+  const sub = (pts) => (pts.length < 3 ? '' : 'M' + pts.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' L') + ' Z');
+  const frontClip = (pts) => `path('${sub(pts)} ${sub(stillPts)}')`;
   const shadeU = h('div', { style: 'position:absolute;inset:0' });   // shadow the leaf casts on the page below
   const shadeB = h('div', { style: 'position:absolute;inset:0' });   // light/shade on the back of the leaf
   const edge = h('div', { style: 'position:absolute;inset:0' });     // soft shadow around the lifted leaf
@@ -2454,7 +2483,7 @@ function pageCurl(pages, flow, v, d, startX, startY) {
     if (r > R2) { p = { x: S2.x + dx / r * R2, y: S2.y + dy / r * R2 }; }
     P = p;
     const vx = C.x - p.x, vy = C.y - p.y, len = Math.hypot(vx, vy);
-    if (len < 0.5) { front.style.clipPath = poly(rect(R[0], R[1])); back.style.display = shadeB.style.display = shadeU.style.display = edge.style.display = 'none'; return; }
+    if (len < 0.5) { front.style.clipPath = frontClip(rect(R[0], R[1])); back.style.display = shadeB.style.display = shadeU.style.display = edge.style.display = 'none'; return; }
     back.style.display = shadeB.style.display = shadeU.style.display = edge.style.display = '';
     const n = { x: vx / len, y: vy / len }, M = { x: (C.x + p.x) / 2, y: (C.y + p.y) / 2 };
     const side = (q) => (q.x - M.x) * n.x + (q.y - M.y) * n.y;       // > 0: the part that has been lifted
@@ -2462,7 +2491,7 @@ function pageCurl(pages, flow, v, d, startX, startY) {
     const keep = clip(page, side);
     const lifted = clip(page, (q) => -side(q));
     const refl = (q) => { const k = 2 * side(q); return { x: q.x - k * n.x, y: q.y - k * n.y }; };
-    front.style.clipPath = poly(keep);
+    front.style.clipPath = frontClip(keep);
     // back of the leaf: the next page, mirrored at the spine then at the fold (two mirrors = a rotation, so text reads normally)
     const a = 1 - 2 * n.x * n.x, b = -2 * n.x * n.y, dd = 1 - 2 * n.y * n.y, k = 2 * (M.x * n.x + M.y * n.y);
     const e = k * n.x, f = k * n.y;
@@ -2527,7 +2556,7 @@ function pageCurl(pages, flow, v, d, startX, startY) {
 // page turn for taps, keys and the ‹ › buttons: the same paper curl as dragging, played by itself
 function turnAnim(pages, flow, oldSp, newSp, step, d) {
   const fr = paperFrame(pages), two = fr.W >= 760;
-  if (d > 0 || two) pageCurl(pages, flow, { sp: oldSp, step }, d, d > 0 ? fr.W : 0, fr.H).play(false);
+  if (d > 0 || two) pageCurl(pages, flow, { sp: oldSp, step }, d, d > 0 ? fr.W : 0, fr.H, true).play(false);
   else pageCurl(pages, flow, { sp: newSp, step }, 1, fr.W, fr.H).play(true);
 }
 // ---------- read aloud: sentence by sentence from the current page ----------
@@ -2749,7 +2778,9 @@ function selPopover(flow) {
     const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ch: v.ch, ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), sp: v.sp }]);
     saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch);
   };
-  const pop = h('div', { class: 'selpop', style: `left:${Math.max(8, rect.left + rect.width / 2 - 120)}px;top:${Math.max(8, rect.top - 52)}px` },
+  // iPad puts its own menu above the selection (below it when too near the top): ours goes on the other side
+  const below = rect.top > 90;
+  const pop = h('div', { class: 'selpop', style: `left:${Math.max(8, rect.left + rect.width / 2 - 120)}px;top:${below ? Math.min(innerHeight - 56, rect.bottom + 12) : Math.max(8, rect.top - 52)}px` },
     h('button', { onclick: () => add('') }, 'Highlight'),
     h('button', { onclick: () => { const ta = h('textarea', { rows: 4, class: 'search', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
     h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up'));
