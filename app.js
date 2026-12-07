@@ -2073,6 +2073,11 @@ function mountPostits(v, b, stage) {
     let cur = null;
     const pt = (e) => { const r = cv.getBoundingClientRect(); return [Math.round(e.clientX - r.left), Math.round(e.clientY - r.top)]; };
     body.addEventListener('touchstart', (e) => { if ([...e.touches].some((t) => t.touchType === 'stylus')) e.preventDefault(); }, { passive: false });
+    // finger or mouse: type with the keyboard; Pencil: handwriting only (the text box is never under the pen, so iPad Scribble can't turn ink into text)
+    let lastType = '';
+    body.addEventListener('pointerdown', (e) => { lastType = e.pointerType; if (e.pointerType === 'pen') { ta.blur(); el.classList.remove('typing'); } }, true);
+    body.addEventListener('click', () => { if (lastType === 'pen' || el.classList.contains('typing')) return; el.classList.add('typing'); ta.focus(); const n2 = ta.value.length; try { ta.setSelectionRange(n2, n2); } catch (_) { /* ignore */ } });
+    ta.addEventListener('blur', () => el.classList.remove('typing'));
     body.addEventListener('pointerdown', (e) => {
       if (e.pointerType !== 'pen') return;
       e.preventDefault(); e.stopPropagation(); v.lastPen = Date.now();
