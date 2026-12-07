@@ -369,18 +369,23 @@ async function askAI(kind, lemma, ctx) {
   if (aiPending.has(key)) return aiPending.get(key);
   const p = (async () => {
     const cached = await aiGet(lemma);
-    if (cached[kind]) return cached[kind];
+    const custom = kind === 'mr' ? settings().mrPrompt : null;
+    const field = custom ? 'mr_' + (fnvHash(custom) >>> 0).toString(36) : kind;
+    if (cached[field]) return cached[field];
     if (!S.sample) throw new Error('AI unavailable here');
     if (kind === 'mr' && !ctx.et) { try { const w = await getWikt(lemma); if (w?.et) ctx = { ...ctx, et: w.et }; } catch (e) { /* none */ } }
     const prompts = aiPrompts(lemma, ctx);
-    const r = await S.sample(prompts[kind], kind === 'mr' ? {} : { modelTier: 'quick' });
+    const prompt = custom ? custom.replace(/\{word\}/g, lemma).replace(/\{pos\}/g, ctx.pos || '').replace(/\{etym\}/g, ctx.et ? ctx.et.slice(0, 400) : '—').replace(/\{lang\}/g, LANGS[LANG].name) : prompts[kind];
+    const r = await S.sample(prompt, kind === 'mr' ? {} : { modelTier: 'quick' });
     const text = (r.text || '').trim();
-    if (text) { aiPut(lemma, kind, text); try { localStorage.setItem('aiOk', '1'); } catch (e) {} }
+    if (text) { aiPut(lemma, field, text); try { localStorage.setItem('aiOk', '1'); } catch (e) {} }
     return text;
   })();
   aiPending.set(key, p);
   try { return await p; } finally { aiPending.delete(key); }
 }
+function fnvHash(str) { let x = 0x811c9dc5; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 0x01000193); } return x; }
+const mrDefault = () => aiPrompts0('{word}', { helpLang: settings().helpLang, pos: '{pos}', et: '{etym}' }).mr;
 function aiPrompts(lemma, ctx) {
   const P = aiPrompts0(lemma, ctx);
   return P;
@@ -594,8 +599,8 @@ function render() {
   const v = S.view;
   trackNav(v);
   if (v.name !== 'read') document.documentElement.classList.remove('csread');
-  { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, (v.name === 'study' || v.name === 'review') && t === k); }
-  document.querySelectorAll(v.name === 'read' ? '.cshand,.selpop' : '.cshand,.selpop,.chcover').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
+  { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, v.name !== 'read' && t === k); }
+  document.querySelectorAll(v.name === 'read' ? '.cshand,.selpop,.moremenu' : '.cshand,.selpop,.chcover,.moremenu').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
   if (v.name === 'home') return renderHome();
   if (v.name === 'book') return renderBook(v.id);
@@ -681,13 +686,13 @@ function renderHome() {
   const books = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
   const ens = enabledLangs();
   const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
-  $app.append(topBar('', null, h('span', { class: 'topx' }, lsw, h('button', { class: 'ghost', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, 'Words'))), h('div', { class: 'wrap' },
+  $app.append(topBar('', null, h('span', { class: 'topx' }, lsw)), h('div', { class: 'wrap' },
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
     homeSteps(books),
     h('div', { class: 'stats' },
-      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
-      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
+      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
+      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
       h('div', { class: 'stat' }, h('span', { class: 'small mute' }, 'Today'), h('b', {}, fmtTime(todaySecs())))),
     timeCharts(),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
@@ -804,6 +809,19 @@ async function importEpub(file) {
 }
 
 // deleting a book hides it everywhere (and on other devices); words you studied stay in your word list
+const ICON_MORE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+function moreMenu(items) {
+  const btn = iconBtn(ICON_MORE, 'More', () => {
+    document.querySelector('.moremenu')?.remove();
+    const r = btn.getBoundingClientRect();
+    const menu = h('div', { class: 'moremenu', style: `top:${r.bottom + 6}px;right:${Math.max(8, innerWidth - r.right)}px` },
+      ...items.map(([t, fn, cls]) => h('button', { class: cls || '', onclick: () => { menu.remove(); fn(); } }, t)));
+    document.body.append(menu);
+    setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('pointerdown', off, true); } }, true), 0);
+  });
+  btn.style.marginLeft = 'auto';
+  return btn;
+}
 function renameBook(id) {
   const b = S.books.get(id); if (!b) return;
   const ti = h('input', { class: 'search', style: 'width:100%;margin:6px 0 12px', value: b.title || '' });
@@ -845,9 +863,7 @@ function renderBook(id) {
   const list = h('div', {});
   body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    h('button', { onclick: () => go({ name: 'names', bookId: id }) }, 'Names'),
-    h('button', { class: 'ghost', style: 'margin-left:auto', onclick: () => renameBook(id) }, 'Rename'),
-    h('button', { class: 'ghost danger', onclick: () => confirmDeleteBook(id) }, 'Delete book')), list);
+    moreMenu([['Rename', () => renameBook(id)], ['Names', () => go({ name: 'names', bookId: id })], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -1479,7 +1495,7 @@ function renderSettings() {
         return h('div', { class: 'setrow' }, h('span', {}, 'Chinese font', h('span', { class: 'mute small', style: 'margin-left:10px' }, f?.name || 'Noto Serif SC')),
           h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, f ? 'Replace' : 'Upload'), f ? h('button', { onclick: () => { saveSettings({ zhFont: null }); S.zhFontId = null; toast('Using Noto Serif SC after reload'); render(); } }, 'Remove') : null));
       })(),
-      row('Learn & Review page', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
+      row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })())),
     sec('Learning',
       row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
@@ -1495,6 +1511,14 @@ function renderSettings() {
     sec('AI',
       ...aiRows,
       row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
+      (() => {
+        const ta = h('textarea', { class: 'ctext', rows: 7, style: 'font-size:13px' });
+        ta.value = st.mrPrompt || mrDefault();
+        ta.addEventListener('change', () => { const x = ta.value.trim(); saveSettings({ mrPrompt: x && x !== mrDefault() ? x : null }); });
+        return h('div', { class: 'setrow', style: 'display:block' },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('span', {}, 'Memory prompt', h('span', { class: 'mute small', style: 'margin-left:10px' }, '{word} {pos} {etym} {lang}')), h('button', { onclick: () => { saveSettings({ mrPrompt: null }); ta.value = mrDefault(); toast('Prompt reset'); } }, 'Reset')),
+          ta);
+      })(),
       (() => {
         const ta = h('textarea', { class: 'search', rows: 9, style: 'width:100%;font:13px/1.5 Raleway,sans-serif;margin-top:6px' });
         ta.value = trPrompt();
