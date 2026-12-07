@@ -2958,7 +2958,7 @@ function customSelect(v, stage, pages, flow) {
 function paintNotes(flow, bookId, chIdx) {
   for (const el of flow.querySelectorAll('.hl,.hlc')) { el.classList.remove('hl', 'hlc'); delete el.dataset.n; }
   const items = notesOf(bookId).filter((n) => n.ch === chIdx);
-  if (!items.length) return;
+  if (!items.length) { noteBoxes(flow); return; }
   for (const pe of flow.querySelectorAll('p[data-p]')) {
     const p = +pe.dataset.p;
     for (const n of items) {
@@ -3003,13 +3003,13 @@ function notePopover(sp, sticky) {
   const n = notesOf(v.bookId).find((x) => x.id === id); if (!n) return;
   const r = sp.getBoundingClientRect();
   const ta = h('textarea', { rows: 6, class: 'ctext', placeholder: 'Comment' }); ta.value = n.c || '';
-  const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); };
+  const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.flow'), v.bookId, v.ch); };
   const w = sp.closest('.w') || (sp.classList.contains('w') ? sp : null);
   const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${r.bottom + 8}px` },
     h('blockquote', { class: 'q' }, n.text.length > 160 ? n.text.slice(0, 159) + '…' : n.text),
     ta,
     h('div', { class: 'nprow' },
-      h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); } }, 'Delete'),
+      h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); paintNotes(document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.flow'), v.bookId, v.ch); } }, 'Delete'),
       h('button', { class: 'primary small', onclick: () => { save(); pop.remove(); } }, 'Save')));
   if (sticky) pop.dataset.sticky = '1';
   ta.addEventListener('focus', () => { pop.dataset.sticky = '1'; });
