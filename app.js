@@ -594,6 +594,7 @@ function render() {
   const v = S.view;
   trackNav(v);
   if (v.name !== 'read') document.documentElement.classList.remove('csread');
+  { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, (v.name === 'study' || v.name === 'review') && t === k); }
   document.querySelectorAll('.cshand,.selpop').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
   if (v.name === 'home') return renderHome();
@@ -1463,6 +1464,7 @@ function renderSettings() {
         return h('div', { class: 'setrow' }, h('span', {}, 'Chinese font', h('span', { class: 'mute small', style: 'margin-left:10px' }, f?.name || 'Noto Serif SC')),
           h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, f ? 'Replace' : 'Upload'), f ? h('button', { onclick: () => { saveSettings({ zhFont: null }); S.zhFontId = null; toast('Using Noto Serif SC after reload'); render(); } }, 'Remove') : null));
       })(),
+      row('Learn & Review page', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })())),
     sec('Learning',
       row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
@@ -1890,13 +1892,16 @@ async function renderReader() {
   const turn = (d) => {
     v.clearSel?.();
     const nsp = v.nsp || 1;
-    if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) return openReader(v.bookId, v.ch + 1, 0); return; }
-    if (d < 0 && v.sp <= 0) { if (v.ch > 0) { const nb = { ...v }; return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
+    const chTurn = () => { S.chTurn = turnMode() !== 'slide' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now() } : null; };
+    if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return openReader(v.bookId, v.ch + 1, 0); } return; }
+    if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
     const old = v.sp;
     v.sp += d;
     if (d && turnMode() !== 'slide' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
-    else flow.style.transition = v.noFlip ? 'none' : '';
+    else flow.style.transition = v.noFlip || !d ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
+    // arriving from the previous/next chapter: the old page turns over onto this one, like any other page
+    if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) requestAnimationFrame(() => { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { /* no animation */ } }); }
     redrawInk(); v.drawPostits?.();
     pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
     clearTimeout(v.posT);
@@ -2436,7 +2441,7 @@ function flipPage(pages, flow, oldSp, newSp, step, d) {
   setTimeout(end, 1200);
 }
 // soft page curl: drag a page corner with a finger (or mouse); the fold follows the pointer
-function pageCurl(pages, flow, v, d, startX, startY, flowUnder) {
+function pageCurl(pages, flow, v, d, startX, startY, flowUnder, src) {
   flipCleanup?.();
   if (flowUnder) flow.style.transition = 'none';
   const fr = paperFrame(pages);
@@ -2463,9 +2468,10 @@ function pageCurl(pages, flow, v, d, startX, startY, flowUnder) {
   };
   // fewer copies of the chapter = smoother: the live text is the page underneath when it already shows the new page,
   // and the resting half and the turning page share one copy (two shapes in one clip path)
-  const under = flowUnder ? h('div', { style: 'display:none' }) : region(newSp), still = h('div', { style: 'display:none' }), front = region(oldSp);
+  const rg = (k, sp) => src?.[k] ? paperRegion(fr, src[k][0], src[k][1], src[k][2] || step, 0, W) : region(sp);
+  const under = flowUnder ? h('div', { style: 'display:none' }) : rg('under', newSp), still = h('div', { style: 'display:none' }), front = rg('front', oldSp);
   for (const el of [under, front]) { el.style.willChange = 'clip-path'; el.style.contain = 'strict'; }
-  const back = two ? region(newSp) : h('div', { style: `position:absolute;top:0;left:0;width:${W}px;height:${H}px;background:var(--rbg);transform-origin:0 0` });
+  const back = two ? rg('back', newSp) : h('div', { style: `position:absolute;top:0;left:0;width:${W}px;height:${H}px;background:var(--rbg);transform-origin:0 0` });
   under.style.clipPath = poly(rect(R[0], R[1]));
   const stillPts = two ? (fwd ? rect(0, spineX) : rect(spineX, W)) : [];
   const sub = (pts) => (pts.length < 3 ? '' : 'M' + pts.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' L') + ' Z');
@@ -2568,6 +2574,11 @@ function turnAnim(pages, flow, oldSp, newSp, step, d) {
   const fr = paperFrame(pages), two = fr.W >= 760;
   if (d > 0 || two) pageCurl(pages, flow, { sp: oldSp, step }, d, d > 0 ? fr.W : 0, fr.H, true).play(false);
   else pageCurl(pages, flow, { sp: newSp, step }, 1, fr.W, fr.H).play(true);
+}
+function chapterTurnAnim(pages, flow, v, o) {
+  const fr = paperFrame(pages), two = fr.W >= 760;
+  if (o.d > 0 || two) pageCurl(pages, flow, { sp: o.sp, step: o.step }, o.d, o.d > 0 ? fr.W : 0, fr.H, true, { front: [o.flow, o.sp, o.step], back: [flow, v.sp, v.step] }).play(false);
+  else pageCurl(pages, flow, { sp: v.sp, step: v.step }, 1, fr.W, fr.H, false, { front: [flow, v.sp, v.step], under: [o.flow, o.sp, o.step] }).play(true);
 }
 // ---------- read aloud: sentence by sentence from the current page ----------
 const ICON_ERASER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 3.8 20.2 7.8a1.5 1.5 0 0 1 0 2.1L11 19H6.5l-3-3a1.5 1.5 0 0 1 0-2.1L14.1 3.8a1.5 1.5 0 0 1 2.1 0z"/><path d="M9 8.5l6.5 6.5M11 19h9"/></svg>';
@@ -2748,7 +2759,7 @@ function openLookup(lemma, el) {
   const e = v.chData?.words?.[lemma] || {}, lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
   const ctx = { sentence: v.lkSent || '', pos: lx.p?.[0] || e.pos, level: e.lv, helpLang: settings().helpLang };
   const act = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`, { [lemma]: v.lkSent }); paintWords(document.querySelector('.flow'), lemma); refreshUndo(); panel.remove(); };
-  const panel = h('aside', { class: 'lookup', 'data-l': lemma },
+  const panel = h('aside', { class: `lookup th-${rbg()}`, 'data-l': lemma },
     h('div', { class: 'lkbody' },
     h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => panel.remove() }, '×'),
     h('div', { class: 'tags' }, e.lv || lx.lv ? h('span', { class: `pill lv lv${(e.lv || lx.lv)[0]}` }, (e.lv || lx.lv) + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'), h('span', { class: 'pill' }, st === 'L' ? 'Seen' : st === 'S' ? 'Sure' : 'NEW')),
@@ -2816,14 +2827,21 @@ async function translateSel(text, pop) {
   const box = h('div', { class: 'seltr' }, '…');
   pop.append(box); pop.place?.();
   const t = text.slice(0, 1500), src = LANGS[LANG]?.name || LANG;
-  const key = 'tr:' + LANG + ':' + t;
+  const key = 'tr2:' + LANG + ':' + t;
   try {
     S.trCache = S.trCache || new Map();
     let out = S.trCache.get(key);
     if (!out) {
       const f = await window.claude.use('sample');
       if (!f) throw new Error('Add an AI key in Settings');
-      const r = await f(`Translate this ${src} text into natural Simplified Chinese. Reply with the translation only.\n\n${t}`);
+      const r = await f(`You help a Chinese reader understand a ${src} book. For the text below, reply in Simplified Chinese, plain text, no Markdown, in this layout:
+译文：a natural, faithful translation
+结构：how the sentence is built (main clause, subordinate clauses, what each pronoun or relative word refers to), one or two short lines
+语法：the tenses, moods and forms that matter here (e.g. passé simple, subjonctif, gerundio, present perfect) with why they are used, short bullet lines starting with "· "
+表达：idioms, fixed phrases or tricky words, if any (omit this line if none)
+Keep it brief and concrete; quote the original words you explain.
+
+${t}`);
       out = (r.text || '').trim(); S.trCache.set(key, out);
     }
     box.textContent = out || '—';
