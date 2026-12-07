@@ -1646,7 +1646,9 @@ async function renderWords() {
     v.rowEls.set(r.lemma, paint);
     return el;
   };
-  const LIMIT = 400;
+  const LIMIT = 400, STEP = 200;
+  v.show = v.show || {};
+  const lim = (k) => v.show[k] || LIMIT;
   const draw = () => {
     const needle = (v.q || '').trim().toLowerCase();
     const vis = rows.filter((r) => !needle || deacc(r.lemma).includes(deacc(needle)));
@@ -1655,14 +1657,18 @@ async function renderWords() {
       const allOn = arr.length && arr.every((r) => S.words.get(r.lemma)?.s === 'S');
       return h('button', { class: 'dot2 all' + (allOn ? ' on' : ''), 'aria-label': 'Select all', title: 'Select all', disabled: !arr.length, onclick: () => {
         const target = allOn ? 'L' : 'S';
-        const lem = arr.slice(0, LIMIT).map((r) => r.lemma).filter((l) => (S.words.get(l)?.s || 'N') !== target);
+        const lem = arr.slice(0, lim(colKey)).map((r) => r.lemma).filter((l) => (S.words.get(l)?.s || 'N') !== target);
         if (lem.length) setStatus(lem, target, `${lem.length} words → ${target === 'S' ? 'Sure' : 'Studying'}`);
         for (const l of lem) v.rowEls.get(l)?.();
         refreshUndo(); draw();
       } });
     };
-    const fill = (col, name, arr) => col.replaceChildren(...[h('div', { class: 'lbl whead' }, allBtn(arr), h('span', {}, name), h('b', {}, String(arr.length))), ...arr.slice(0, LIMIT).map(rowEl), arr.length > LIMIT ? h('p', { class: 'small mute' }, `+${arr.length - LIMIT}`) : null].filter(Boolean));
-    fill(colL, 'Studying', L); fill(colS, 'Known', Sx);
+    const fill = (col, name, arr, k) => {
+      const n = lim(k), more = arr.length - n;
+      const moreBtn = more > 0 ? h('button', { class: 'wmore', onclick: () => { const top = col.scrollTop, wy = window.scrollY; v.show[k] = n + STEP; draw(); col.scrollTop = top; window.scrollTo(0, wy); } }, `Show ${Math.min(STEP, more)} more`, h('span', { class: 'mute' }, `  +${more}`)) : null;
+      col.replaceChildren(...[h('div', { class: 'lbl whead' }, allBtn(arr, k), h('span', {}, name), h('b', {}, String(arr.length))), ...arr.slice(0, n).map(rowEl), moreBtn].filter(Boolean));
+    };
+    fill(colL, 'Studying', L, 'L'); fill(colS, 'Known', Sx, 'S');
   };
   draw();
   const restore = () => { if (v.scr.L) colL.scrollTop = v.scr.L; if (v.scr.S) colS.scrollTop = v.scr.S; if (v.scr.win) window.scrollTo(0, v.scr.win); };
