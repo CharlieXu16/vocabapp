@@ -420,16 +420,19 @@ button.eraser.on{opacity:1;background:var(--fill);color:var(--onink);border-radi
 button.icon.on{opacity:1;background:color-mix(in srgb,currentColor 10%,transparent)}
 .refrow{margin:4px 0 12px}
 .postits{position:absolute;inset:0;pointer-events:none;z-index:8}
-.postit{position:absolute;pointer-events:auto;background:#FFF6B8;color:#1A1A1A;border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.16),0 1px 3px rgba(0,0,0,.08);display:flex;flex-direction:column;overflow:hidden}
-.reader.bg-night .postit{background:#E9DF9C}
-.pibar{height:26px;flex:none;display:flex;justify-content:flex-end;align-items:center;cursor:grab;touch-action:none;background:rgba(0,0,0,.04)}
-.pibar .pix{width:26px;height:26px;padding:0;font-size:16px;line-height:1;opacity:.5;color:#1A1A1A}
+.postit{position:absolute;pointer-events:auto;background:#FBF8F1;color:#1A1A1A;border-radius:3px;border:1px solid rgba(0,0,0,.07);box-shadow:0 1px 2px rgba(0,0,0,.05),0 10px 24px -8px rgba(0,0,0,.14);display:flex;flex-direction:column;overflow:hidden}
+.reader.bg-night .postit,.reader.bg-night .pitab{background:#E7E2D6}
+.pibar{height:24px;flex:none;display:flex;justify-content:flex-end;align-items:center;gap:2px;cursor:grab;touch-action:none;background:transparent;border-bottom:1px solid rgba(0,0,0,.05);position:relative}
+.pibar::before{content:'';position:absolute;left:50%;top:10px;width:28px;height:3px;margin-left:-14px;border-radius:2px;background:rgba(0,0,0,.12)}
+.pibar .pix{width:26px;height:24px;padding:0;font-size:15px;line-height:1;opacity:.35;color:#1A1A1A;min-height:0}
+.pibar .pix:hover{opacity:.8}
+.pitab{position:absolute;pointer-events:auto;width:30px;height:30px;padding:0;min-height:0;background:#FBF8F1;color:#6B6B6B;border:1px solid rgba(0,0,0,.08);border-radius:3px;box-shadow:0 1px 2px rgba(0,0,0,.06),0 6px 14px -6px rgba(0,0,0,.18);font:600 13px Raleway,'Noto Sans SC',sans-serif;clip-path:polygon(0 0,100% 0,100% 72%,72% 100%,0 100%)}
 .pibody{position:relative;flex:1;overflow-y:auto;overflow-x:hidden}
 .pitext{position:absolute;left:0;top:0;width:100%;box-sizing:border-box;border:0;background:transparent;resize:none;padding:8px 12px;font:15px/1.5 Raleway,'Noto Sans SC',sans-serif;color:#1A1A1A;outline:none;overflow:hidden}
 .pitext{pointer-events:none}
 .postit.typing .pitext{pointer-events:auto}
 .piink{position:absolute;left:0;top:0;width:100%;pointer-events:none}
-.pigrip{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 50%,rgba(0,0,0,.18) 50%,rgba(0,0,0,.18) 58%,transparent 58%,transparent 70%,rgba(0,0,0,.18) 70%,rgba(0,0,0,.18) 78%,transparent 78%)}
+.pigrip{position:absolute;right:0;bottom:0;width:22px;height:22px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 50%,rgba(0,0,0,.1) 50%,rgba(0,0,0,.1) 58%,transparent 58%,transparent 70%,rgba(0,0,0,.1) 70%,rgba(0,0,0,.18) 78%,transparent 78%)}
 .top.rtop{border-bottom:0}
 .top.rtop button{color:inherit}
 button.danger{opacity:.6}
@@ -471,6 +474,18 @@ button.stat.go:hover b{text-decoration:underline;text-decoration-thickness:1px;t
 .moremenu button{background:transparent;border:0;text-align:left;padding:10px 12px;border-radius:6px;min-height:0;color:inherit}
 .moremenu button:hover{background:var(--soft)}
 .moremenu button.danger{color:#B3261E}
+.nbtools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0 20px}
+.nbtools .seg{display:flex;width:auto}.nbtools .seg button{white-space:nowrap;padding:8px 16px;flex:none}
+.nbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:18px}
+.nbcard{display:flex;flex-direction:column;gap:8px}
+.nbpic{display:flex;justify-content:center;align-items:flex-start;padding:10px;min-height:120px;max-height:320px;overflow:hidden;background:#FBF8F1;border:1px solid rgba(0,0,0,.07);border-radius:4px;box-shadow:0 1px 2px rgba(0,0,0,.04);cursor:pointer}
+.nbcard.ink .nbpic{background:#fff}
+.nbpost{width:100%;text-align:left;color:#1A1A1A}
+.nbpost p{margin:0 0 6px;font:14px/1.5 Raleway,'Noto Sans SC',sans-serif;white-space:pre-wrap}
+.nbcap{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.nbcap b{display:block;font-size:14px}
+.nbdel{opacity:.4;font-size:18px}
+.nbdel:hover{opacity:.9}
 </style>
 
 </head>

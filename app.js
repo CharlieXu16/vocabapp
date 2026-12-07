@@ -185,7 +185,7 @@ function applyDoc(id, data0) {
   else if (id.startsWith('book-')) { if (data.deleted || !Array.isArray(data.chapters)) S.books.delete(id); else S.books.set(id, data); }
   else if (id.startsWith('notes-')) S.notes.set(id.slice(6), data.items || []);
   else if (id.startsWith('postits-')) { if (!S.postDirty?.has(id.slice(8))) (S.postits = S.postits || new Map()).set(id.slice(8), data.items || []); }
-  else if (id.startsWith('ink-')) { if (!S.inkDirty?.has(id.slice(4))) S.ink.set(id.slice(4), data.s || []); }
+  else if (id.startsWith('ink-')) { const k = id.slice(4); if (data.m) (S.inkMeta = S.inkMeta || new Map()).set(k, data.m); if (data.t) (S.inkT = S.inkT || new Map()).set(k, data.t); if (!S.inkDirty?.has(k)) S.ink.set(k, data.s || []); }
   else if (/^w(fr|it|en)-/.test(id)) {
     const M = S.wordsBy[id.slice(1, 3)];
     for (const [lemma, e] of Object.entries(data.w || {})) {
@@ -609,6 +609,7 @@ function render() {
   if (v.name === 'words') return renderWords();
   if (v.name === 'read') return renderReader();
   if (v.name === 'notes') return renderNotes();
+  if (v.name === 'notebook') return renderNotebook();
   if (v.name === 'names') return renderNames();
   if (v.name === 'settings') return renderSettings();
   if (v.name === 'word') return renderWordPage();
@@ -686,7 +687,7 @@ function renderHome() {
   const books = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
   const ens = enabledLangs();
   const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
-  $app.append(topBar('', null, h('span', { class: 'topx' }, lsw)), h('div', { class: 'wrap' },
+  $app.append(topBar('', null, h('span', { class: 'topx' }, lsw, h('button', { class: 'ghost', onclick: () => go({ name: 'notebook' }) }, 'Notebook'))), h('div', { class: 'wrap' },
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
     homeSteps(books),
@@ -1781,13 +1782,40 @@ const inkColor = () => (rbg() === 'night' ? '#E6E6E6' : '#1A1A1A');
 function openReader(bookId, ch, sp) { go({ name: 'read', bookId, ch, sp: sp || 0 }); }
 function noteDoc(bookId) { return 'notes-' + bookId; }
 const inkTimers = new Map();
+// stored strokes are thinned (points that don't change the line are dropped) to keep the notes small
+function simplifyStroke(st, eps = 0.35) {
+  const n = (st.length - 1) / 2; if (n <= 2) return st;
+  const keep = new Uint8Array(n); keep[0] = keep[n - 1] = 1;
+  const X = (i) => st[1 + 2 * i], Y = (i) => st[2 + 2 * i];
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop(); let dm = 0, im = -1;
+    const dx = X(b) - X(a), dy = Y(b) - Y(a), L = Math.hypot(dx, dy) || 1;
+    for (let i = a + 1; i < b; i++) { const d = Math.abs(dy * X(i) - dx * Y(i) + X(b) * Y(a) - Y(b) * X(a)) / L; if (d > dm) { dm = d; im = i; } }
+    if (dm > eps && im > 0) { keep[im] = 1; stack.push([a, im], [im, b]); }
+  }
+  const out = [st[0]]; for (let i = 0; i < n; i++) if (keep[i]) out.push(X(i), Y(i));
+  return out;
+}
+function inkMeta(key) {
+  const v = S.view; if (v?.name !== 'read') return S.inkMeta?.get(key) || null;
+  const isRef = key.includes('-ref-');
+  const pg = document.querySelector(isRef ? '.pages.rpg' : '.rpane:not(.rref) .pages');
+  const step = isRef ? v.refStep : v.step;
+  return pg && step ? { step, w: pg.clientWidth, h: pg.clientHeight } : S.inkMeta?.get(key) || null;
+}
+function inkDoc(key) {
+  const pend = S.inkPend?.get(key), m = inkMeta(key);
+  if (m) (S.inkMeta = S.inkMeta || new Map()).set(key, m);
+  return { s: (S.ink.get(key) || []).filter((st) => !pend?.has(st)).map((st) => simplifyStroke(st)), ...(m ? { m } : {}), t: Date.now() };
+}
 function saveInk(key, now) {
   (S.inkDirty = S.inkDirty || new Set()).add(key);
   clearTimeout(inkTimers.get(key));
-  const run = () => { inkTimers.delete(key); const pend = S.inkPend?.get(key); queueWrite('ink-' + key, { s: (S.ink.get(key) || []).filter((st) => !pend?.has(st)) }, true); setTimeout(() => S.inkDirty.delete(key), 4000); };
+  const run = () => { inkTimers.delete(key); queueWrite('ink-' + key, inkDoc(key), true); setTimeout(() => S.inkDirty.delete(key), 4000); };
   if (now) run(); else inkTimers.set(key, setTimeout(run, 1500));
 }
-function flushInk() { for (const [key, t] of inkTimers) { clearTimeout(t); inkTimers.delete(key); const pend = S.inkPend?.get(key); queueWrite('ink-' + key, { s: (S.ink.get(key) || []).filter((st) => !pend?.has(st)) }, true); } }
+function flushInk() { for (const [key, t] of inkTimers) { clearTimeout(t); inkTimers.delete(key); queueWrite('ink-' + key, inkDoc(key), true); } }
 // handwriting is kept on screen until you leave the chapter; then you choose which pages to keep
 // small picture of one page: the text (cloned) with all handwriting on it
 function inkThumb(key, sp, step) {
@@ -2159,9 +2187,20 @@ function mountPostits(v, b, stage) {
     const W = stage.clientWidth, H = stage.clientHeight;
     n.w = Math.max(160, Math.min(n.w || 240, W - 20)); n.h = Math.max(120, n.h || 200);
     n.x = Math.max(0, Math.min(n.x ?? (W - n.w) / 2, W - 60)); n.y = Math.max(0, Math.min(n.y ?? 60, H - 40));
+    // folded: a small paper tab that keeps its place and doesn't cover the text
+    if (n.min) {
+      const tab = h('button', { class: 'pitab', style: `left:${Math.min(n.x + n.w - 34, W - 40)}px;top:${n.y}px`, 'aria-label': 'Open post-it', onclick: (e) => { e.stopPropagation(); n.min = false; savePostits(v.bookId); draw(); } }, (n.text || '').trim().slice(0, 1) || '');
+      return tab;
+    }
     const el = h('div', { class: 'postit', style: `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px` });
+    const del = () => {
+      const m = modal([h('h2', {}, 'Delete this post-it?'), h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
+        h('button', { onclick: () => m.remove() }, 'Cancel'),
+        h('button', { class: 'primary', onclick: () => { m.remove(); const all = list(); setList(all.filter((x) => x !== n)); S.undo.push({ postit: n, bookId: v.bookId, changes: [], label: 'Delete post-it' }); refreshUndo(); draw(); } }, 'Delete'))]);
+    };
     const bar = h('div', { class: 'pibar' },
-      h('button', { class: 'ghost icon pix', 'aria-label': 'Delete post-it', onclick: (e) => { e.stopPropagation(); const all = list(); setList(all.filter((x) => x !== n)); S.undo.push({ postit: n, bookId: v.bookId, changes: [], label: 'Delete post-it' }); refreshUndo(); draw(); } }, '×'));
+      h('button', { class: 'ghost icon pix', 'aria-label': 'Fold post-it', title: 'Fold', onclick: (e) => { e.stopPropagation(); n.min = true; savePostits(v.bookId); draw(); } }, '–'),
+      h('button', { class: 'ghost icon pix', 'aria-label': 'Delete post-it', title: 'Delete', onclick: (e) => { e.stopPropagation(); del(); } }, '×'));
     const ta = h('textarea', { class: 'pitext', placeholder: '', spellcheck: false, oninput: () => { n.text = ta.value; savePostits(v.bookId); } });
     ta.value = n.text || '';
     const cv = h('canvas', { class: 'piink' });
@@ -3138,6 +3177,92 @@ function renderNotes() {
   }
   if (!shown.length) main.append(h('p', { class: 'mute' }, '—'));
   $app.append(h('div', { class: 'wrap notes' }, side, main));
+}
+
+// ---------- notebook: kept handwriting pages and post-its, outside the book ----------
+function inkKeyParts(key) {
+  let m = key.match(/^(.*)-ref-(\d+)$/); if (m) return { bookId: m[1], ref: true, ch: +m[2] };
+  m = key.match(/^(.*)-(\d+)$/); return m ? { bookId: m[1], ref: false, ch: +m[2] } : null;
+}
+function strokeThumb(strokes, box, W) {
+  // box = {x, y, w, h} in stroke coordinates; W = thumbnail width
+  const sc = W / box.w, H = Math.max(40, Math.round(box.h * sc)), dpr = window.devicePixelRatio || 1;
+  const cv = h('canvas', { width: Math.round(W * dpr), height: Math.round(H * dpr), style: `width:${W}px;height:${H}px;display:block` });
+  const g = cv.getContext('2d');
+  g.setTransform(sc * dpr, 0, 0, sc * dpr, -box.x * sc * dpr, -box.y * sc * dpr);
+  g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = '#1A1A1A';
+  for (const st of strokes) { g.lineWidth = Math.max(1.5, st[0] / 10); smoothStroke(g, st); }
+  return cv;
+}
+function bboxOf(strokes) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const st of strokes) for (let i = 1; i < st.length; i += 2) { x0 = Math.min(x0, st[i]); x1 = Math.max(x1, st[i]); y0 = Math.min(y0, st[i + 1]); y1 = Math.max(y1, st[i + 1]); }
+  const pad = 16; return { x: x0 - pad, y: y0 - pad, w: Math.max(60, x1 - x0 + 2 * pad), h: Math.max(40, y1 - y0 + 2 * pad) };
+}
+function confirmBox(title, fn) {
+  const m = modal([h('h2', {}, title), h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
+    h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); fn(); } }, 'Delete'))]);
+}
+function notebookItems() {
+  const out = [];
+  for (const [key, strokes] of S.ink) {
+    if (!strokes?.length) continue;
+    const P = inkKeyParts(key); if (!P) continue;
+    const b = S.books.get(P.bookId);
+    const m = S.inkMeta?.get(key);
+    const by = new Map();
+    for (const st of strokes) { const sp = m?.step ? Math.max(0, Math.floor(st[1] / m.step)) : 0; if (!by.has(sp)) by.set(sp, []); by.get(sp).push(st); }
+    for (const [sp, list] of by) out.push({ kind: 'ink', key, ...P, sp, list, m, b, t: S.inkT?.get(key) || 0 });
+  }
+  for (const [bookId, items] of S.postits || []) for (const n of items) {
+    if (!(n.text || '').trim() && !(n.s || []).length) continue;
+    out.push({ kind: 'post', bookId, ch: n.ch, sp: n.sp || 0, n, b: S.books.get(bookId), ref: false });
+  }
+  return out;
+}
+function renderNotebook() {
+  const v = S.view;
+  v.f = v.f || 'all';
+  $app.append(topBar('Notebook', () => goBack({ name: 'home' })));
+  const all = notebookItems();
+  const books = [...new Set(all.map((x) => x.bookId))];
+  const shown = all.filter((x) => (v.f === 'all' || (v.f === 'ink' ? x.kind === 'ink' : x.kind === 'post')) && (!v.book || x.bookId === v.book))
+    .sort((a, b2) => (a.b?.title || '').localeCompare(b2.b?.title || '') || (a.ref - b2.ref) || a.ch - b2.ch || a.sp - b2.sp);
+  const bookSel = h('select', { onchange: () => { v.book = bookSel.value || null; render(); } }, h('option', { value: '' }, 'All books'),
+    ...books.map((id) => { const o = h('option', { value: id }, S.books.get(id)?.title || 'Deleted book'); if (v.book === id) o.selected = true; return o; }));
+  const seg = h('div', { class: 'seg' }, ...[['all', 'All'], ['ink', 'Handwriting'], ['post', 'Post-its']].map(([k, t]) => h('button', { class: v.f === k ? 'on' : '', onclick: () => { v.f = k; render(); } }, t)));
+  const grid = h('div', { class: 'nbgrid' });
+  const open = (x) => {
+    const b = S.books.get(x.bookId); if (!b) return toast('Book deleted');
+    if (x.ref) {
+      const n = b.ref?.n || 1; let ch = 0;
+      for (let i = 0; i < b.chapters.length; i++) if (refChFor(b, i, n) === x.ch) { ch = i; break; }
+      b.refOn = true; b.refSp = { ...(b.refSp || {}), [x.ch]: x.sp }; queueWrite(x.bookId, { refOn: true, refSp: b.refSp });
+      return go({ name: 'read', bookId: x.bookId, ch, sp: b.pos?.ch === ch ? b.pos.sp : 0 });
+    }
+    go({ name: 'read', bookId: x.bookId, ch: x.ch, sp: x.sp });
+  };
+  for (const x of shown) {
+    const chT = x.ref ? `Reference · ${x.ch + 1}` : `${ROMAN(x.ch + 1)} · ${x.b?.chapters?.[x.ch]?.t || ''}`;
+    let pic, del;
+    if (x.kind === 'ink') {
+      const box = x.m?.step ? { x: x.sp * x.m.step, y: 0, w: Math.min(x.m.w, x.m.step), h: x.m.h } : bboxOf(x.list);
+      // two-page spreads: show the half that has the writing when it fits in one page
+      if (x.m?.step && x.m.w >= 760) { const bb = bboxOf(x.list), half = (x.m.w - 64) / 2, rel = bb.x - x.sp * x.m.step; if (rel + bb.w <= half + 40) box.w = half + 16; else if (rel >= half) { box.x += half + 48; box.w = half + 16; } }
+      pic = strokeThumb(x.list, box, 220);
+      del = () => confirmBox('Delete this handwriting?', () => { const drop = new Set(x.list); S.ink.set(x.key, (S.ink.get(x.key) || []).filter((st) => !drop.has(st))); saveInk(x.key, true); render(); });
+    } else {
+      const n = x.n;
+      pic = h('div', { class: 'nbpost' }, n.text ? h('p', {}, n.text.slice(0, 400)) : null, (n.s || []).length ? strokeThumb(n.s, { x: 0, y: 0, w: n.w || 240, h: Math.max(60, bboxOf(n.s).y + bboxOf(n.s).h) }, 200) : null);
+      del = () => confirmBox('Delete this post-it?', () => { S.postits.set(x.bookId, postitsOf(x.bookId).filter((y) => y !== n)); savePostits(x.bookId); render(); });
+    }
+    grid.append(h('div', { class: 'nbcard ' + x.kind },
+      h('button', { class: 'nbpic', onclick: () => open(x) }, pic),
+      h('div', { class: 'nbcap' }, h('div', {}, h('b', {}, x.b?.title || 'Deleted book'), h('span', { class: 'mute small' }, `${chT} · p. ${x.sp + 1}`)),
+        h('button', { class: 'ghost icon nbdel', 'aria-label': 'Delete', title: 'Delete', onclick: del }, '×'))));
+  }
+  if (!shown.length) grid.append(h('p', { class: 'mute' }, '—'));
+  $app.append(h('div', { class: 'wrap' }, h('div', { class: 'nbtools' }, seg, bookSel), grid));
 }
 
 // ---------- names ----------
