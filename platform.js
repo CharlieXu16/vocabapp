@@ -150,9 +150,10 @@
     // models the key can use (OpenAI-style providers only)
     async listModels(p = AI.provider()) {
       if (p === 'anthropic') return ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+      if (!AI.key(p)) throw err('no_key', 'Save your API key first');
       const r = await fetch(AI.base(p) + '/models', { headers: { authorization: 'Bearer ' + AI.key(p) } });
-      if (!r.ok) throw err('models', `Could not list models (${r.status})`);
-      const j = await r.json();
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw err('models', `Could not list models (${r.status}): ${j.error?.message || ''}`.trim());
       let ids = (j.data || []).map((m) => m.id).filter(Boolean);
       if (p === 'openai') ids = ids.filter((id) => /^(gpt|o\d)/.test(id) && !/(audio|realtime|image|tts|transcribe|search|embedding|instruct)/.test(id));
       return ids.sort();

@@ -1347,6 +1347,7 @@ function renderSettings() {
     const mi = h('input', { class: 'search', value: ai.model(p), list: 'aimodels', autocomplete: 'off', style: 'max-width:200px', onchange: () => ai.setModel(p, mi.value) });
     const load = p === 'anthropic' ? null : h('button', { onclick: async () => {
       try {
+        if (inp.value.trim()) { ai.setKey(p, inp.value); inp.value = ''; inp.placeholder = '•••••••• saved'; }
         const ids = await ai.listModels(p); fill(ids);
         const cur = ai.model(p); if (cur && !ids.includes(cur)) ids.unshift(cur);
         const sel = h('select', { style: 'max-width:200px', onchange: () => { ai.setModel(p, sel.value); mi.value = sel.value; } }, ids.map((id) => { const o = h('option', { value: id }, id); if (id === cur) o.selected = true; return o; }));
@@ -1356,7 +1357,7 @@ function renderSettings() {
     rows.push(h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'Model'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, mi, dl, load)));
     rows.push(h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, (() => {
       const out = h('span', { class: 'small' });
-      return [out, h('button', { onclick: async () => { out.textContent = '…'; try { const r = await window.claude.use('sample').then((f) => f('Reply with the single French word: bonjour')); out.textContent = (r.text || '').slice(0, 40) || '(empty)'; } catch (e) { out.textContent = e.message || String(e); } } }, 'Test')];
+      return [out, h('button', { onclick: async () => { out.textContent = '…'; try { if (inp.value.trim()) { ai.setKey(p, inp.value); inp.value = ''; } const r = await window.claude.use('sample').then((f) => f('Reply with the single French word: bonjour')); out.textContent = (r.text || '').slice(0, 40) || '(empty)'; } catch (e) { out.textContent = e.message || String(e); } } }, 'Test')];
     })())));
     return rows;
   })();
