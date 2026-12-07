@@ -172,7 +172,7 @@ function applyDoc(id, data0) {
   if (!data0) return;
   const data = structuredClone(data0);
   if (id === 'profile') S.profile = { days: data.days || {}, settings: data.settings || {} };
-  else if (id.startsWith('book-')) S.books.set(id, data);
+  else if (id.startsWith('book-')) { if (data.deleted) S.books.delete(id); else S.books.set(id, data); }
   else if (id.startsWith('notes-')) S.notes.set(id.slice(6), data.items || []);
   else if (id.startsWith('postits-')) { if (!S.postDirty?.has(id.slice(8))) (S.postits = S.postits || new Map()).set(id.slice(8), data.items || []); }
   else if (id.startsWith('ink-')) { if (!S.inkDirty?.has(id.slice(4))) S.ink.set(id.slice(4), data.s || []); }
@@ -634,18 +634,29 @@ function homeSteps(books) {
   const read = h('button', { class: 'step', disabled: !rb, onclick: () => openReader(books[0][0], rch, rb.pos?.ch === rch ? rb.pos.sp : 0) }, h('span', { class: 'no' }, '03'), h('span', { class: 'nm' }, 'Read'), h('b', {}, rb ? `${(rb.chapters || []).filter((c) => c.done).length}/${(rb.chapters || []).length}` : '–'), h('span', { class: 'sub' }, rb ? `${rb.title} · ${rb.chapters?.[rch]?.t || ''}` : ''));
   if (books.length) {
     const [bookId, b] = books[0];
-    const idx = Math.max(0, (b.chapters || []).findIndex((c) => !c.done));
-    const c = b.chapters?.[idx];
-    if (c) getChapter(c.asset).then((ch) => {
-      const st = chapterStats(ch);
-      const G = GROUPS.find((g) => (st.g[g.key]?.nw || 0) > 0);
-      if (!G) { learnN.textContent = '0'; learnSub.textContent = c.t; return; }
-      const x = st.g[G.key];
-      learnN.textContent = String(x.nw);
-      learnSub.textContent = `${c.t} · ${G.label}`;
+    const chs = b.chapters || [];
+    const start = Math.max(0, chs.findIndex((c) => !c.done));
+    // first chapter (from the first unread one on) that still has new words
+    (async () => {
+      let failed = null;
+      for (let k = 0; k < chs.length; k++) {
+        const idx = (start + k) % chs.length, c = chs[idx];
+        let ch;
+        try { ch = await getChapter(c.asset); } catch (e) { failed = failed || c; continue; }
+        const st = chapterStats(ch);
+        const G = GROUPS.find((g) => (st.g[g.key]?.nw || 0) > 0);
+        if (!G) continue;
+        learnN.textContent = String(st.g[G.key].nw);
+        learnSub.textContent = `${c.t} · ${G.label}`;
+        learn.disabled = false;
+        learn.onclick = () => startStudy(bookId, idx, G.key);
+        return;
+      }
       learn.disabled = false;
-      learn.onclick = () => startStudy(bookId, idx, G.key);
-    }).catch(() => {});
+      learn.onclick = () => openBook(bookId);
+      if (failed) { learnN.textContent = '!'; learnSub.textContent = 'Chapter not loaded · open book'; }
+      else { learnN.textContent = '0'; learnSub.textContent = 'All learned · open book'; }
+    })();
   }
   return h('div', { class: 'steps' }, learn, review, read);
 }
@@ -779,6 +790,14 @@ async function importEpub(file) {
   }
 }
 
+// deleting a book hides it everywhere (and on other devices); words you studied stay in your word list
+function confirmDeleteBook(id) {
+  const b = S.books.get(id); if (!b) return;
+  const m = modal([h('h2', {}, 'Delete book?'), h('p', {}, b.title), h('p', { class: 'mute small' }, 'Your studied and sure words stay.'),
+    h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
+      h('button', { onclick: () => m.remove() }, 'Cancel'),
+      h('button', { class: 'primary', onclick: () => { S.books.delete(id); queueWrite(id, { deleted: true, deletedAt: Date.now() }); m.remove(); toast('Book deleted'); go({ name: 'home' }); } }, 'Delete'))]);
+}
 // ---------- book ----------
 const countsCache = new Map();
 async function openBook(id) {
@@ -799,7 +818,8 @@ function renderBook(id) {
   const list = h('div', {});
   body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    h('button', { onclick: () => go({ name: 'names', bookId: id }) }, 'Names')), list);
+    h('button', { onclick: () => go({ name: 'names', bookId: id }) }, 'Names'),
+    h('button', { class: 'ghost danger', style: 'margin-left:auto', onclick: () => confirmDeleteBook(id) }, 'Delete book')), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
