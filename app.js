@@ -2146,16 +2146,21 @@ function startReadAloud(v, pages, flow, draw) {
   S.readAloud?.stop();
   const sents = chapterSentences(v.chData || {});
   if (!sents.length) return;
-  const voice = rset().voice || '';
+  const voice = settings().ttsVoice && settings().ttsVoice !== 'device' ? settings().ttsVoice : '';
   const rate = settings().ttsRate || 0.95;
   const CH = 25;
   const ra = { v, i: firstVisibleSentence(pages, flow, sents), paused: false, gen: 0, sentTo: 0 };
   const mark = (i) => {
     flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    try { CSS.highlights?.delete('rd'); } catch (e) { /* ignore */ }
     const s2 = sents[i]; if (!s2) return;
     const pe = flow.querySelector(`p[data-p="${s2.p}"]`); if (!pe) return;
     let first = null;
-    for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { sp.classList.add('rdcur'); first = first || sp; } }
+    let last = null;
+    for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { first = first || sp; last = sp; } }
+    // one even highlight over the whole sentence (spaces included), so word boxes never overlap
+    if (first && window.CSS?.highlights && typeof Highlight === 'function') { const rg = document.createRange(); rg.setStartBefore(first); rg.setEndAfter(last); CSS.highlights.set('rd', new Highlight(rg)); }
+    else if (first) for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) sp.classList.add('rdcur'); }
     // turn the page when the sentence starts beyond it
     if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
   };
@@ -2209,6 +2214,7 @@ function startReadAloud(v, pages, flow, draw) {
     try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
     try { typeof ra.offLine === 'function' && ra.offLine(); typeof ra.offState === 'function' && ra.offState(); } catch (e) { /* ignore */ }
     flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    try { CSS.highlights?.delete('rd'); } catch (e) { /* ignore */ }
     if (S.readAloud === ra) S.readAloud = null;
     v.drawRead?.();
   };
@@ -2254,7 +2260,6 @@ function readerSettings(anchor) {
     seg('Background', 'bg', [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']]),
     seg('Line spacing', 'lh', [['tight', 'Tight'], ['normal', 'Normal'], ['loose', 'Loose']]),
     TOUCH_DEV ? seg('Page turn', 'turn', [['flip', 'Book'], ['slide', 'Slide']]) : null,
-    seg('Reading voice', 'voice', [['', 'Claude'], ['buttery', 'Buttery'], ['airy', 'Airy'], ['glassy', 'Glassy'], ['rounded', 'Rounded']]),
     hlRow);
   document.body.append(pop);
   setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('pointerdown', off); } }), 0);
