@@ -593,6 +593,7 @@ function goBack(fallback) {
 function render() {
   const v = S.view;
   trackNav(v);
+  document.querySelectorAll('.cshand,.selpop').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
   if (v.name === 'home') return renderHome();
   if (v.name === 'book') return renderBook(v.id);
@@ -1886,6 +1887,7 @@ async function renderReader() {
     turn(0);
   };
   const turn = (d) => {
+    v.clearSel?.();
     const nsp = v.nsp || 1;
     if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) return openReader(v.bookId, v.ch + 1, 0); return; }
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { const nb = { ...v }; return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
@@ -2021,7 +2023,7 @@ async function renderReader() {
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st < 800 && !hasSel()) turn(dx < 0 ? 1 : -1);
   });
   pages.addEventListener('click', (e) => {
-    if (hasSel() || Date.now() - (v.lastPen || 0) < 600 || Date.now() - curlEnd < 400) return;
+    if (hasSel() || Date.now() - (v.lastPen || 0) < 600 || Date.now() - curlEnd < 400 || Date.now() - (v.csEnd || 0) < 450) return;
     const w = e.target.closest('.w');
     const ns = e.target.closest('[data-n]');
     if (ns) return notePopover(ns, true);
@@ -2038,6 +2040,7 @@ async function renderReader() {
   // notes: hover (mouse) or tap shows the note, editable
   flow.addEventListener('mouseover', (ev) => { const sp = ev.target.closest?.('[data-n]'); if (sp && !hasSel()) notePopover(sp, false); });
   // long-press selection -> popover
+  if (TOUCH_DEV) customSelect(v, stage, pages, flow);
   document.onselectionchange = () => { const sl = getSelection(); stage.classList.toggle('sel', !!sl && !sl.isCollapsed && flow.contains(sl.anchorNode)); if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
 }
 // ---------- smooth handwriting: every pen sample the screen saw (coalesced), drawn as curves through midpoints ----------
@@ -2680,7 +2683,7 @@ function startReadAloud(v, pages, flow, draw) {
   S.readAloud = ra;
   play(ra.i);
 }
-const hasSel = () => { const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
+const hasSel = () => { if (S.csel) return true; const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
 function applyReadStyle(stage, flow) {
   const rs = rset();
   stage.className = `reader bg-${rbg()}` + (stage.classList.contains('dual') ? ' dual' : '');
@@ -2771,11 +2774,12 @@ function selOffsets(range) {
   const a = pos(range.startContainer, range.startOffset), z = pos(range.endContainer, range.endOffset);
   return a && z ? { p1: a.p, s: a.o, p2: z.p, e: z.o } : null;
 }
-function selPopover(flow) {
+function selPopover(flow, custom) {
   document.querySelector('.selpop')?.remove();
-  const sel = getSelection();
-  if (!sel || sel.isCollapsed || !flow.contains(sel.anchorNode)) return;
-  const range = sel.getRangeAt(0), text = String(sel).trim();
+  let range, sel;
+  if (custom) { range = custom.range; sel = { removeAllRanges: custom.clear }; }
+  else { sel = getSelection(); if (!sel || sel.isCollapsed || !flow.contains(sel.anchorNode)) return; range = sel.getRangeAt(0); }
+  const text = range.toString().trim();
   if (!text) return;
   const rect = range.getBoundingClientRect();
   const v = S.view;
@@ -2784,13 +2788,107 @@ function selPopover(flow) {
     const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ch: v.ch, ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), sp: v.sp }]);
     saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch);
   };
-  // iPad puts its own menu above the selection (below it when too near the top): ours goes on the other side
-  const below = rect.top > 90;
-  const pop = h('div', { class: 'selpop', style: `left:${Math.max(8, rect.left + rect.width / 2 - 120)}px;top:${below ? Math.min(innerHeight - 56, rect.bottom + 12) : Math.max(8, rect.top - 52)}px` },
+  // native selection (desktop): menu below; custom selection (iPad, no system menu): above, below when near the top
+  const below = custom ? rect.top < 110 : true;
+  const pop = h('div', { class: 'selpop' }, h('div', { class: 'selrow' },
+    h('button', { onclick: () => { copyText(text); sel.removeAllRanges(); pop.remove(); } }, 'Copy'),
+    h('button', { onclick: () => translateSel(text, pop) }, 'Translate'),
     h('button', { onclick: () => add('') }, 'Highlight'),
     h('button', { onclick: () => { const ta = h('textarea', { rows: 4, class: 'search', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
-    h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up'));
+    h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up')));
   document.body.append(pop);
+  pop.place = () => {
+    const W = pop.offsetWidth, H = pop.offsetHeight;
+    pop.style.left = Math.max(8, Math.min(innerWidth - W - 8, rect.left + rect.width / 2 - W / 2)) + 'px';
+    const up = rect.top - H - 12, down = rect.bottom + (custom ? 26 : 12);
+    pop.style.top = ((below || up < 8) && down + H < innerHeight - 8 ? down : Math.max(8, up)) + 'px';
+  };
+  pop.place();
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (_) { const ta = h('textarea', { style: 'position:fixed;top:-100px;opacity:0' }); ta.value = text; document.body.append(ta); ta.select(); try { document.execCommand('copy'); } catch (e) { /* ignore */ } ta.remove(); }
+  toast('Copied');
+}
+async function translateSel(text, pop) {
+  pop.querySelector('.seltr')?.remove();
+  const box = h('div', { class: 'seltr' }, '…');
+  pop.append(box); pop.place?.();
+  const t = text.slice(0, 1500), src = LANGS[LANG]?.name || LANG;
+  const key = 'tr:' + LANG + ':' + t;
+  try {
+    S.trCache = S.trCache || new Map();
+    let out = S.trCache.get(key);
+    if (!out) {
+      const f = await window.claude.use('sample');
+      if (!f) throw new Error('Add an AI key in Settings');
+      const r = await f(`Translate this ${src} text into natural Simplified Chinese. Reply with the translation only.\n\n${t}`);
+      out = (r.text || '').trim(); S.trCache.set(key, out);
+    }
+    box.textContent = out || '—';
+  } catch (e) { box.textContent = e.message || String(e); }
+  pop.place?.();
+}
+// iPad: our own word-by-word selection (the system text menu can't be turned off on the web, so system selection is off in the book)
+function customSelect(v, stage, pages, flow) {
+  stage.classList.add('cs');
+  const hl = (() => { try { return new Highlight(); } catch (_) { return null; } })();
+  if (hl) CSS.highlights.set('csel', hl);
+  let a = null, z = null, timer = 0, start = null, dragging = null, handles = [];
+  const tokAt = (x, y) => { const el = document.elementFromPoint(x, y); const t = el?.closest?.('span[data-o]'); return t && flow.contains(t) ? t : null; };
+  const range = () => {
+    let p = a, q = z;
+    if (p.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_PRECEDING) [p, q] = [q, p];
+    // trim leading/trailing gap spans so a word-only selection stays tidy
+    const r = new Range(); r.setStart(p.firstChild || p, 0); r.setEnd(q.firstChild || q, (q.firstChild || q).textContent.length); return r;
+  };
+  const clear = () => {
+    a = z = null; S.csel = null; hl?.clear(); handles.forEach((x) => x.remove()); handles = [];
+    document.querySelector('.selpop')?.remove(); stage.classList.remove('csel');
+  };
+  v.clearSel = clear;
+  const paint = (withPop) => {
+    if (!a) return;
+    const r = range(); S.csel = r; hl?.clear(); hl?.add(r); stage.classList.add('csel');
+    const rs = r.getClientRects(); if (!rs.length) return;
+    const f = rs[0], l = rs[rs.length - 1];
+    if (!handles.length) handles = ['s', 'e'].map((k) => { const el = h('div', { class: 'cshand ' + k }); el.addEventListener('pointerdown', (e) => grab(e, k, el)); document.body.append(el); return el; });
+    Object.assign(handles[0].style, { left: f.left - 9 + 'px', top: f.top - 14 + 'px', height: f.height + 14 + 'px' });
+    Object.assign(handles[1].style, { left: l.right - 9 + 'px', top: l.top + 'px', height: l.height + 14 + 'px' });
+    if (withPop) selPopover(flow, { range: r, clear });
+    else document.querySelector('.selpop')?.remove();
+  };
+  const grab = (e, k, el) => {
+    e.preventDefault(); e.stopPropagation();
+    try { el.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    // the handle being dragged becomes the moving end
+    const r = range(); const first = r.startContainer.parentElement.closest('span[data-o]'), last = r.endContainer.parentElement.closest('span[data-o]');
+    if (k === 's') { a = last; z = first; } else { a = first; z = last; }
+    dragging = el; handles.forEach((x) => { x.style.pointerEvents = 'none'; });
+    const mv = (ev) => { const t = tokAt(ev.clientX, ev.clientY - (k === 's' ? -6 : 10)); if (t && t !== z) { z = t; paint(false); } };
+    const up = () => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); dragging = null; handles.forEach((x) => { x.style.pointerEvents = ''; }); paint(true); };
+    el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  };
+  pages.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    if (S.csel) { if (!e.target.closest?.('.selpop,.cshand')) { clear(); v.csEnd = Date.now(); } return; }
+    const t = e.target.closest?.('span[data-o]'); if (!t || !flow.contains(t)) return;
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      start = null; a = z = t.classList.contains('w') ? t : (t.nextElementSibling || t); paint(false); start = { live: true, id: e.pointerId };
+      try { pages.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      try { navigator.vibrate?.(8); } catch (_) { /* ignore */ }
+    }, 420);
+  });
+  pages.addEventListener('pointermove', (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    if (start.live) { e.preventDefault(); const t = tokAt(e.clientX, e.clientY); if (t && t !== z) { z = t; paint(false); } return; }
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) { clearTimeout(timer); start = null; }
+  });
+  const end = (e) => { clearTimeout(timer); if (start?.live) { v.csEnd = Date.now(); paint(true); } start = null; };
+  pages.addEventListener('pointerup', end); pages.addEventListener('pointercancel', end);
+  pages.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 function paintNotes(flow, bookId, chIdx) {
   for (const el of flow.querySelectorAll('.hl,.hlc')) { el.classList.remove('hl', 'hlc'); delete el.dataset.n; }

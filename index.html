@@ -431,6 +431,14 @@ button.danger:hover{opacity:1}
 .live{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
 .wmore{display:block;width:100%;margin:10px 0 18px;padding:10px;border:1px solid var(--line,#E3E3E3);border-radius:8px;background:transparent;font:inherit;font-size:13px;letter-spacing:.04em;cursor:pointer}
 @media (display-mode: standalone){.reader .pages,.reader.dual .pages{margin-top:calc(34px + env(safe-area-inset-top))}}
+.reader.cs .flow,.reader.cs .flow *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+::highlight(csel){background-color:rgba(60,120,255,.28)}
+.cshand{position:fixed;width:18px;z-index:44;touch-action:none}
+.cshand::before{content:'';position:absolute;left:8px;top:0;bottom:0;width:2px;background:#3C78FF}
+.cshand.s::after,.cshand.e::after{content:'';position:absolute;left:4px;width:10px;height:10px;border-radius:50%;background:#3C78FF}
+.cshand.s::after{top:-4px}.cshand.e::after{bottom:-4px}
+.selpop{flex-direction:column;max-width:calc(100vw - 16px)}.selrow{display:flex}
+.seltr{max-width:440px;padding:10px 14px;border-top:1px solid #333;color:var(--onink);font:14px/1.5 var(--bd);max-height:40vh;overflow:auto;white-space:pre-wrap}
 </style>
 
 </head>
