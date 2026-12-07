@@ -649,7 +649,7 @@ function homeSteps(books) {
         learnN.textContent = String(st.g[G.key].nw);
         learnSub.textContent = `${c.t} · ${G.label}`;
         learn.disabled = false;
-        learn.onclick = () => startStudy(bookId, idx, G.key);
+        learn.onclick = () => startStudy(bookId, idx, G.key).catch((e) => toast('Learn failed: ' + (e.message || e)));
         return;
       }
       learn.disabled = false;
@@ -879,11 +879,22 @@ function bulkSure(ch, G, box, bookId, b, c, idx) {
 }
 
 // ---------- study ----------
+// how often each word occurs in the whole book (orders the Learn list); rebuilt from the chapters if the file is missing
+async function bookCounts(bookId) {
+  const b = S.books.get(bookId);
+  if (b.counts && countsCache.has(b.counts)) return countsCache.get(b.counts);
+  try { const c = await getChapter(b.counts); countsCache.set(b.counts, c); return c; } catch (e) { /* missing on this device: rebuild */ }
+  const counts = {};
+  for (const c of b.chapters || []) {
+    try { const ch = await getChapter(c.asset); for (const [l, e] of Object.entries(ch.words || {})) counts[l] = (counts[l] || 0) + (e.c || 0); } catch (e) { /* skip */ }
+  }
+  try { const id = await putJson(counts); b.counts = id; queueWrite(bookId, { counts: id }); countsCache.set(id, counts); } catch (e) { /* keep in memory only */ }
+  return counts;
+}
 async function startStudy(bookId, chIdx, gKey) {
   const b = S.books.get(bookId);
   const c = b.chapters[chIdx];
-  const [ch, counts] = await Promise.all([getChapter(c.asset), countsCache.get(b.counts) || getChapter(b.counts)]);
-  countsCache.set(b.counts, counts);
+  const [ch, counts] = await Promise.all([getChapter(c.asset), bookCounts(bookId)]);
   const minC = settings().minCount;
   const items = Object.entries(ch.words)
     .filter(([l, e]) => e.g === gKey && !S.words.get(l)?.s && e.c >= minC)
