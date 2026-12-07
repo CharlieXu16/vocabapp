@@ -1589,9 +1589,9 @@ function nextReview() { const v = S.view; v.history.push(v.i); v.i++; v.shown = 
 function renderReview() {
   const v = S.view;
   const back = () => go({ name: 'home' });
-  const prevBtn = h('button', { class: 'ghost icon', disabled: !v.history.length, 'aria-label': 'Previous word', onclick: () => { v.i = v.history.pop(); v.shown = false; render(); } }, '↩');
+  const prevBtn = iconBtn(ICON_UNDO, 'Undo', () => { if (S.undo.length) undoLast(); else if (v.history.length) { v.i = v.history.pop(); v.shown = false; render(); } }, { disabled: !S.undo.length && !v.history.length });
   const total = v.items.length;
-  const rtb = topBar('Review', back, h('span', { style: 'display:flex;gap:10px;align-items:center' }, v.i < total ? h('span', { class: 'small mute topcnt' }, `${v.i + 1} / ${total}`) : null, prevBtn), true);
+  const rtb = topBar('Review', back, h('span', { style: 'display:flex;gap:10px;align-items:center' }, v.i < total ? h('span', { class: 'small mute topcnt' }, `${v.i + 1} / ${total}`) : null, prevBtn), false);
   rtb.classList.add('withprog');
   rtb.append(h('div', { class: 'topprog', 'aria-hidden': 'true' }, h('i', { style: `width:${total ? (100 * Math.min(v.i, total)) / total : 0}%` })));
   $app.append(rtb);
@@ -1752,7 +1752,7 @@ function wordsAfterUndo(u) {
   for (const c of u.changes) v.rowEls?.get(c.lemma)?.();
   refreshUndo();
 }
-function refreshUndo() { const ub = document.querySelector('button[aria-label="Undo"]'); if (ub) ub.disabled = !S.undo.length; }
+function refreshUndo() { const ub = document.querySelector('button[aria-label="Undo"]'); if (ub) ub.disabled = !S.undo.length && !S.view?.history?.length; }
 
 // ---------- names overrides ----------
 function bookOfAsset(assetId) { for (const [id, b] of S.books) if ((b.chapters || []).some((c) => c.asset === assetId)) return [id, b]; return [null, null]; }
