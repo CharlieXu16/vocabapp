@@ -1,0 +1,2395 @@
+// VocabApp — read original books, learn their words by level.
+import { parseEpub, analyseBook, GROUPS, encId, shardOf, sentencesOf, wordsOf, lookup } from './core.js';
+
+const $app = document.getElementById('app');
+let LANG = 'fr';
+const LANGS = {
+  fr: { name: 'French', native: 'Français', bcp: 'fr-FR', zh: '法语', zhd: '法汉', trio: [['en', 'EN'], ['it', 'IT']], test: 'Longtemps, je me suis couché de bonne heure.' },
+  it: { name: 'Italian', native: 'Italiano', bcp: 'it-IT', zh: '意大利语', zhd: '意汉', trio: [['en', 'EN'], ['fr', 'FR']], test: 'Nel mezzo del cammin di nostra vita.' },
+  en: { name: 'English', native: 'English', bcp: 'en-GB', zh: '英语', zhd: '英汉', trio: [['fr', 'FR'], ['it', 'IT']], test: 'It was the best of times, it was the worst of times.' },
+};
+const LANG_NAMES = { fr: 'French', it: 'Italian', en: 'English' };
+const FLAG = { fr: ['#2453b8', '#fff', '#d23b33'], it: ['#2f8f5b', '#fff', '#d23b33'], en: ['#1d2a64', '#fff', '#b3262d'] };
+
+// ---------- tiny DOM helper (text is always set as text, never markup) ----------
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+const flag = () => null;
+const today = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`; };
+const fmtTime = (s) => { s = Math.round(s); const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60; return hh ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- state ----------
+const S = {
+  db: null, uid: null, assets: null, sample: null, ready: false, dbError: '',
+  lex: null, forms: null, names: null,
+  wordsBy: { fr: new Map(), it: new Map(), en: new Map() }, // lang -> lemma -> {s:'L'|'S', lv, t, u, n}
+  books: new Map(),          // id -> book doc
+  notes: new Map(),          // bookId -> [note]
+  ink: new Map(),            // `${bookId}-${ch}` -> [[w, x0, y0, x1, y1, ...]]
+  profile: { days: {}, settings: {} },
+  events: [],                // today's events
+  chapterCache: new Map(),   // assetId -> analysis
+  aiCache: new Map(),        // lemma -> {fr, zh, help}
+  undo: [],
+  view: { name: 'home' },
+  dataNote: '',
+};
+Object.defineProperty(S, 'words', { get: () => S.wordsBy[LANG] });
+const enc = encodeURIComponent;
+const DICTS = {
+  it: [
+    ['wikt', 'Wikizionario', (w) => 'https://it.wiktionary.org/wiki/' + enc(w)],
+    ['treccani', 'Treccani', (w) => 'https://www.treccani.it/vocabolario/' + enc(w) + '/'],
+    ['demauro', 'De Mauro', (w) => 'https://dizionario.internazionale.it/parola/' + enc(w)],
+    ['garzanti', 'Garzanti', (w) => 'https://www.garzantilinguistica.it/ricerca/?q=' + enc(w)],
+  ],
+  en: [
+    ['wikt', 'Wiktionary', (w) => 'https://en.wiktionary.org/wiki/' + enc(w)],
+    ['cambridge', 'Cambridge', (w) => 'https://dictionary.cambridge.org/dictionary/english/' + enc(w)],
+    ['oxford', 'Oxford Learner’s', (w) => 'https://www.oxfordlearnersdictionaries.com/definition/english/' + enc(w)],
+    ['mw', 'Merriam-Webster', (w) => 'https://www.merriam-webster.com/dictionary/' + enc(w)],
+    ['collins', 'Collins', (w) => 'https://www.collinsdictionary.com/dictionary/english/' + enc(w)],
+  ],
+};
+const DICT_DEFAULT = { it: ['wikt', 'treccani'], en: ['wikt', 'cambridge'] };
+const dictList = () => (LANG === 'fr' ? DICT_LINKS : DICTS[LANG]);
+// per-language dictionary order + enabled set (French keeps its original keys)
+function dictCfg(l = LANG) {
+  const st = settings();
+  if (l === 'fr') return { seq: st.dictSeq || DEFAULT_SETTINGS.dictSeq, on: st.dictLinks || [] };
+  const all = DICTS[l].map(([k]) => k);
+  return { seq: st['dictSeq_' + l] || all, on: st['dictLinks_' + l] || DICT_DEFAULT[l] };
+}
+function saveDictCfg(l, seq, on) {
+  if (l === 'fr') saveSettings({ dictSeq: seq, dictLinks: on });
+  else saveSettings({ ['dictSeq_' + l]: seq, ['dictLinks_' + l]: on });
+}
+function setLang(l, keep) {
+  if (!LANGS[l] || l === LANG) return;
+  LANG = l;
+  S.lex = S.forms = S.names = null;
+  wiktCache.clear(); exCache.clear(); conjP = null; S.aiCache.clear(); S.undo = [];
+  loadVoices();
+  if (!keep && settings().cur !== l) saveSettings({ cur: l });
+  loadLexicon().catch(() => {});
+}
+const enabledLangs = () => { const ls = { ...DEFAULT_SETTINGS.langs, ...(settings().langs || {}) }; const out = Object.keys(LANGS).filter((k) => ls[k]); return out.length ? out : ['fr']; };
+const DICT_LINKS = [
+  ['wikt', 'Wiktionnaire', (w) => 'https://fr.wiktionary.org/wiki/' + encodeURIComponent(w)],
+  ['littre', 'Littré', (w) => 'https://www.littre.org/definition/' + encodeURIComponent(w)],
+  ['acad', 'Académie', (w) => 'https://www.dictionnaire-academie.fr/search?term=' + encodeURIComponent(w)],
+  ['larousse', 'Larousse', (w) => 'https://www.larousse.fr/dictionnaires/francais/' + encodeURIComponent(w)],
+  ['robert', 'Le Robert', (w) => 'https://dictionnaire.lerobert.com/definition/' + encodeURIComponent(w)],
+];
+const DEFAULT_SETTINGS = { dictLinks: ['wikt', 'larousse'], dictOrder: ['fr', 'en', 'zh'], dictSeq: ['wikt', 'larousse', 'robert', 'littre', 'acad'], enzh: true, autoFr: true, helpLang: 'fr', autoSpeak: true, minCount: 1, voice: '', ttsVoice: '', ttsRate: 0.95, autoSpeakEx: false, dictLinks2: true, langs: { fr: true, it: false, en: false }, newPerDay: 20, revPerDay: 100, memHints: true };
+const settings = () => {
+  const st = { ...DEFAULT_SETTINGS, ...(S.profile.settings || {}) };
+  if (!S.profile.settings?.dictLinks2) { st.dictLinks = ['wikt', 'larousse']; st.dictSeq = DEFAULT_SETTINGS.dictSeq; st.dictLinks2 = true; }
+  return st;
+};
+
+// ---------- database ----------
+const userCol = () => S.db.collection('data/users/' + S.uid);
+const writeQueues = new Map();
+// Merge patches per document and write one at a time.
+function queueWrite(docId, patch, whole) {
+  let q = writeQueues.get(docId);
+  if (!q) { q = { patch: null, whole: false, running: false }; writeQueues.set(docId, q); }
+  q.patch = whole ? patch : deepMerge(q.patch || {}, patch);
+  q.whole = q.whole || !!whole;
+  if (!q.running) runQueue(docId, q);
+}
+function deepMerge(a, b) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b)) out[k] = v && typeof v === 'object' && !Array.isArray(v) && a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? deepMerge(a[k], v) : v;
+  return out;
+}
+async function runQueue(docId, q) {
+  q.running = true;
+  while (q.patch) {
+    const patch = q.patch, whole = q.whole;
+    q.patch = null; q.whole = false;
+    const ref = userCol().doc(docId);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (whole) await ref.set(patch);
+        else {
+          try { await ref.update(patch); }
+          catch (e) { if (e && e.code === 'invalid_argument') await ref.set(patch); else throw e; }
+        }
+        break;
+      } catch (e) {
+        if (e && e.code === 'quota_exceeded') { toast('Storage full: ' + (e.message || '')); break; }
+        if (attempt === 2 || (e && e.code !== 'unavailable')) { console.warn('write failed', docId, e); toast('Save failed. Check your connection.'); break; }
+        await sleep(400 + Math.random() * 600);
+      }
+    }
+  }
+  q.running = false;
+}
+
+const bootStep = (t) => { const el = document.getElementById('bootStep'); if (el) el.textContent = t; };
+async function initDb() {
+  bootStep('Connecting…');
+  if (!window.claude || !window.claude.use) { S.dbError = 'Storage unavailable.'; return; }
+  const [db, user, assets, sample] = await Promise.all(['db', 'user', 'assets', 'sample'].map((n) => window.claude.use(n).catch(() => null)));
+  window.claude.use('tts').then((t) => { S.tts = t; try { t.onState?.((x) => { S.ttsState = x?.state; S.ttsReason = x?.reason; if (x?.state && x.state !== 'idle') S.ttsStarted = Date.now(); document.body.classList.toggle('speaking', !!x?.state && x.state !== 'idle'); }); } catch (e) { /* ignore */ } }).catch((e) => { S.ttsErr = e?.code || e?.name || 'unavailable'; });
+  S.db = db; S.assets = assets; S.sample = sample;
+  bootStep('Reading account…');
+  S.uid = user ? await Promise.race([user.id().catch(() => null), new Promise((r) => setTimeout(() => r(null), 8000))]) : null;
+  bootStep('Loading progress…');
+  if (!db || !S.uid) { S.dbError = 'Storage unavailable. Progress will not be saved.'; return; }
+  await new Promise((resolve) => {
+    let first = true;
+    const timer = setTimeout(() => { S.dataNote = 'Offline. Progress shown may be out of date.'; resolve(); render(); }, 10000);
+    userCol().onSnapshot((snap) => {
+      for (const d of snap.docs) applyDoc(d.id, d.data());
+      for (const ch of snap.docChanges()) if (ch.type === 'removed') removeDoc(ch.doc.id);
+      if (!snap.metadata.fromCache) { clearTimeout(timer); S.dataNote = ''; }
+      if (first) { first = false; resolve(); }
+      else if (!snap.metadata.hasPendingWrites) softRender();
+    }, (e) => { clearTimeout(timer); S.dataNote = 'Connection lost. Reload the page.'; console.warn(e); resolve(); render(); });
+  });
+}
+function applyDoc(id, data0) {
+  if (!data0) return;
+  const data = structuredClone(data0);
+  if (id === 'profile') S.profile = { days: data.days || {}, settings: data.settings || {} };
+  else if (id.startsWith('book-')) S.books.set(id, data);
+  else if (id.startsWith('notes-')) S.notes.set(id.slice(6), data.items || []);
+  else if (id.startsWith('ink-')) { if (!S.inkDirty?.has(id.slice(4))) S.ink.set(id.slice(4), data.s || []); }
+  else if (/^w(fr|it|en)-/.test(id)) {
+    const M = S.wordsBy[id.slice(1, 3)];
+    for (const [lemma, e] of Object.entries(data.w || {})) {
+      if (!e || e.s === 'N') M.delete(lemma); else M.set(lemma, e);
+    }
+  } else if (id === 'ev-' + today()) S.events = data.e || [];
+}
+function removeDocX() {}
+function removeDoc(id) { if (id.startsWith('book-')) S.books.delete(id); }
+
+// ---------- word status ----------
+function applyWords(list, label) {
+  // list: [{lemma, next}] — writes, logs and records one undo step
+  const changes = [], patches = {};
+  for (const { lemma, next } of list) {
+    const prev = S.words.get(lemma) || null;
+    S.words.set(lemma, next);
+    changes.push({ lemma, prev, next });
+    const docId = `w${LANG}-` + shardOf(lemma);
+    (patches[docId] = patches[docId] || {})[lemma] = next;
+  }
+  if (!changes.length) return;
+  for (const [docId, w] of Object.entries(patches)) queueWrite(docId, { w });
+  logEvents(changes.map((c) => [Date.now(), c.lemma, c.prev?.s || 'N', c.next.s, c.next.r || '']));
+  S.undo.push({ changes, label });
+  if (S.undo.length > 200) S.undo.shift();
+}
+function setStatus(lemmas, s, label, extra) {
+  const changes = [];
+  const now = Date.now();
+  const patches = {};
+  for (const lemma of lemmas) {
+    const prev = S.words.get(lemma) || null;
+    if (prev && prev.s === s) continue;
+    const lv = levelFor(lemma);
+    const next = { s, lv: lv || null, t: prev?.t || now, u: now, n: (prev?.n || 0) + 1 };
+    if (s === 'L') { next.due = now + 86400000; next.iv = 1; }
+    const ex = extra?.[lemma] || prev?.ex;
+    if (ex) next.ex = ex;
+    S.words.set(lemma, next);
+    changes.push({ lemma, prev, next });
+    const docId = `w${LANG}-` + shardOf(lemma);
+    (patches[docId] = patches[docId] || {})[lemma] = next;
+  }
+  if (!changes.length) return;
+  for (const [docId, w] of Object.entries(patches)) queueWrite(docId, { w });
+  logEvents(changes.map((c) => [Date.now(), c.lemma, c.prev?.s || 'N', c.next.s]));
+  S.undo.push({ changes, label });
+  if (S.undo.length > 200) S.undo.shift();
+}
+function undoLast() {
+  const u = S.undo.pop();
+  if (!u) return;
+  if (u.erased) { S.ink.set(u.ink, (S.ink.get(u.ink) || []).concat(u.erased)); if (u.erased.some((st) => !S.inkPend?.get(u.ink)?.has(st))) saveInk(u.ink, true); S.view.redrawInk?.(); refreshUndo(); return; }
+  if (u.ink) { const all = S.ink.get(u.ink) || [], last = all[all.length - 1], pend = S.inkPend?.get(u.ink); S.ink.set(u.ink, all.slice(0, -1)); if (pend?.has(last)) pend.delete(last); else saveInk(u.ink, true); S.view.redrawInk?.(); refreshUndo(); return; }
+  const patches = {};
+  for (const c of u.changes) {
+    const docId = `w${LANG}-` + shardOf(c.lemma);
+    if (c.prev) S.words.set(c.lemma, c.prev); else S.words.delete(c.lemma);
+    (patches[docId] = patches[docId] || {})[c.lemma] = c.prev || { s: 'N', u: Date.now() };
+  }
+  for (const [docId, w] of Object.entries(patches)) queueWrite(docId, { w });
+  logEvents(u.changes.map((c) => [Date.now(), c.lemma, c.next.s, c.prev?.s || 'N', 'undo']));
+  toast('Undone: ' + u.label);
+  if (S.view.name === 'study') studyAfterUndo(u);
+  else if (S.view.name === 'review') reviewAfterUndo(u);
+  else if (S.view.name === 'words') wordsAfterUndo(u);
+  else if (S.view.name === 'read') readerAfterUndo(u);
+  else render();
+}
+function logEvents(rows) {
+  S.events = S.events.concat(rows).slice(-3000);
+  queueWrite('ev-' + today(), { e: S.events, d: today() }, true);
+}
+function levelFor(lemma) { return S.lex?.[lemma]?.lv || null; }
+
+// ---------- study time ----------
+let tickStart = 0, pendingSecs = 0;
+function startTick() { tickStart = Date.now(); }
+function stopTick() {
+  if (!tickStart) return;
+  pendingSecs += (Date.now() - tickStart) / 1000;
+  tickStart = 0;
+}
+function flushTime() {
+  if (tickStart) { stopTick(); startTick(); }
+  if (pendingSecs < 1) return;
+  const d = today();
+  S.profile.days[d] = (S.profile.days[d] || 0) + pendingSecs;
+  pendingSecs = 0;
+  queueWrite('profile', { days: { [d]: Math.round(S.profile.days[d]) } });
+}
+const todaySecs = () => (S.profile.days[today()] || 0) + pendingSecs + (tickStart ? (Date.now() - tickStart) / 1000 : 0);
+setInterval(() => { if (['study', 'review', 'read'].includes(S.view.name)) flushTime(); }, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (S.view.name !== 'study') return;
+  if (document.hidden) { stopTick(); flushTime(); } else startTick();
+});
+
+const isDark = () => document.documentElement.classList.contains('dark');
+function applyTheme() {
+  const t = settings().theme || 'light';
+  let dark = t === 'dark';
+  try { if (t === 'auto') dark = matchMedia('(prefers-color-scheme: dark)').matches; localStorage.setItem('theme', t); } catch (e) { /* ignore */ }
+  document.documentElement.classList.toggle('dark', dark);
+}
+try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (settings().theme === 'auto') { applyTheme(); render(); } }); } catch (e) { /* ignore */ }
+const ICON_MOON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+const ICON_SUN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+function themeBtn() { return iconBtn(isDark() ? ICON_SUN : ICON_MOON, isDark() ? 'Day mode' : 'Night mode', () => { saveSettings({ theme: isDark() ? 'light' : 'dark' }); applyTheme(); render(); }); }
+function saveSettings(patch) {
+  S.profile.settings = { ...settings(), ...patch };
+  queueWrite('profile', { settings: S.profile.settings });
+}
+
+// ---------- lexicon ----------
+const lexP = {};
+async function loadLexicon(onProgress) {
+  if (S.lex) return;
+  const L = LANG;
+  if (!lexP[L]) lexP[L] = loadLexicon1(L, onProgress).catch((e) => { delete lexP[L]; throw e; });
+  const v = await lexP[L];
+  if (LANG === L && !S.lex) { S.lex = v.lex; S.forms = v.forms; S.names = v.names; }
+}
+async function loadLexicon1(LANG, onProgress) {
+  const get = async (name) => {
+    const r = await fetch(`data/${LANG}/${name}.json`);
+    if (!r.ok) throw new Error('Lexicon failed to load: ' + name);
+    const reader = r.body.getReader();
+    const chunks = []; let got = 0;
+    for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; onProgress?.(name, got); }
+    const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+    return JSON.parse(new TextDecoder().decode(all));
+  };
+  const [lex, forms, names] = await Promise.all([get('lex'), get('forms'), get('names')]);
+  return { lex, forms, names: new Set(names) };
+}
+
+// ---------- assets ----------
+async function putJson(obj) {
+  const blob = new Blob([JSON.stringify(obj)], { type: 'application/json' });
+  const r = await S.assets.upload(blob);
+  return r.id;
+}
+async function getChapter(assetId) {
+  if (S.chapterCache.has(assetId)) return S.chapterCache.get(assetId);
+  const p = fetch('_blob/' + assetId).then((r) => { if (!r.ok) throw new Error('Chapter failed to load'); return r.json(); });
+  S.chapterCache.set(assetId, p);
+  try { const v = await p; S.chapterCache.set(assetId, v); return v; }
+  catch (e) { S.chapterCache.delete(assetId); throw e; }
+}
+
+// ---------- AI ----------
+const aiDocRef = (lemma) => S.db.doc(`data/users/${S.uid}/ai/${LANG}`).collection('w').doc(shardOf(lemma, 128));
+async function aiGet(lemma) {
+  if (S.aiCache.has(lemma)) return S.aiCache.get(lemma);
+  let v = {};
+  try { const snap = await aiDocRef(lemma).get(); v = (snap.exists && snap.data().w?.[lemma]) || {}; } catch (e) { /* offline: no cache */ }
+  S.aiCache.set(lemma, v);
+  return v;
+}
+const aiWrites = new Map();
+async function aiPut(lemma, field, text) {
+  const cur = { ...(S.aiCache.get(lemma) || {}), [field]: text };
+  S.aiCache.set(lemma, cur);
+  const ref = aiDocRef(lemma);
+  const key = ref.path;
+  const prev = aiWrites.get(key) || Promise.resolve();
+  const run = prev.then(async () => {
+    try { await ref.update({ w: { [lemma]: { [field]: text } } }); }
+    catch (e) { if (e?.code === 'invalid_argument') await ref.set({ w: { [lemma]: { [field]: text } } }).catch(() => {}); }
+  });
+  aiWrites.set(key, run.catch(() => {}));
+}
+const aiPending = new Map();
+async function askAI(kind, lemma, ctx) {
+  const key = kind + '|' + lemma;
+  ctx = { helpLang: settings().helpLang, ...ctx };
+  if (aiPending.has(key)) return aiPending.get(key);
+  const p = (async () => {
+    const cached = await aiGet(lemma);
+    if (cached[kind]) return cached[kind];
+    if (!S.sample) throw new Error('AI unavailable here');
+    if (kind === 'mr' && !ctx.et) { try { const w = await getWikt(lemma); if (w?.et) ctx = { ...ctx, et: w.et }; } catch (e) { /* none */ } }
+    const prompts = aiPrompts(lemma, ctx);
+    const r = await S.sample(prompts[kind], kind === 'mr' ? {} : { modelTier: 'quick' });
+    const text = (r.text || '').trim();
+    if (text) { aiPut(lemma, kind, text); try { localStorage.setItem('aiOk', '1'); } catch (e) {} }
+    return text;
+  })();
+  aiPending.set(key, p);
+  try { return await p; } finally { aiPending.delete(key); }
+}
+function aiPrompts(lemma, ctx) {
+  const P = aiPrompts0(lemma, ctx);
+  return P;
+}
+function aiPrompts0(lemma, ctx) {
+  const L = LANGS[LANG], lv = ctx.level || 'B1', pos = ctx.pos || '';
+  const zh = {
+    zh: `你是${L.zhd}学习词典。${L.zh}词：「${lemma}」（${pos}）。${ctx.sentence ? '书中原句：「' + ctx.sentence + '」' : ''}\n请用中文给出 1–3 个最常用的义项（每行一个，标词性）。纯文本，不要标题或 markdown。`,
+    mn: `为${L.zh}词「${lemma}」（${pos}）写一句好记的联想或口诀，不超过 40 字，只输出这一句。`,
+    m4: `${L.zh}词「${lemma}」（${pos}）。只输出四行，每行不超过 45 字，不要别的内容：\n对应词：另外两种语言（英/法/意中除${L.zh}外）的对应词\n词族：同一词族的其他词（标词性），再写 词根 + 词缀 拆分\n词源：来自哪个词（拉丁语等）\n记忆：一个好记的联想或口诀`,
+  };
+  const et = ctx.et ? `\n${ctx.et.slice(0, 400)}` : '';
+  zh.mr = `${L.zh}词「${lemma}」（${pos}）。${et ? '词典里的词源：' + et : ''}\n用词根词缀和真实词源帮学习者记住它。用中文，3 到 4 行，每行不超过 50 字，纯文本：\n拆分：前缀 + 词根 + 后缀，各自的意思（只拆真实存在的构词成分）\n来源：真实的词源（拉丁语、希腊语、古法语、古英语等），意思是怎样演变到今天的\n同根：英语、法语、意大利语里同根、好认的词\n串联：只根据上面这些事实，用一句话把形和义连起来\n只写可查证的事实，不确定的那一行写「不确定」。不要谐音，不要编故事。`;
+  const mrT = { fr: `Mot français « ${lemma} » (${pos}).${et ? ' Étymologie du dictionnaire :' + et : ''}\nAide à le mémoriser par ses racines et son étymologie réelle. 3 à 4 lignes courtes, texte brut :\nDécoupage : préfixe + racine + suffixe, et le sens de chacun (seulement des éléments réels)\nOrigine : étymologie réelle (latin, grec, ancien français…) et évolution du sens\nMême racine : mots apparentés faciles en anglais, italien\nLien : une phrase qui relie forme et sens, fondée uniquement sur ces faits\nRien d'inventé : si un point est incertain, écris « incertain ». Pas de calembour ni d'histoire inventée.`,
+    it: `Parola italiana «${lemma}» (${pos}).${et ? ' Etimologia dal dizionario:' + et : ''}\nAiuta a memorizzarla con radici, affissi ed etimologia reale. 3–4 righe brevi, testo semplice:\nScomposizione: prefisso + radice + suffisso e il significato di ciascuno (solo elementi reali)\nOrigine: etimologia reale (latino, greco…) ed evoluzione del significato\nStessa radice: parole affini facili in inglese e francese\nCollegamento: una frase che unisce forma e significato, basata solo su questi fatti\nNiente di inventato: se un punto è incerto scrivi «incerto». Niente giochi di parole o storie inventate.`,
+    en: `English word "${lemma}" (${pos}).${et ? ' Dictionary etymology:' + et : ''}\nHelp a learner remember it through its roots, affixes and real etymology. 3–4 short lines, plain text:\nParts: prefix + root + suffix and what each means (only real word-building parts)\nOrigin: the real etymology (Latin, Greek, Old French, Old English…) and how the meaning developed\nSame root: easy related words in French and Italian\nLink: one sentence tying form to meaning, based only on these facts\nNothing invented: if a point is uncertain, write "uncertain". No puns or made-up stories.` };
+  if (LANG === 'it') {
+    const sent = ctx.sentence ? `\nFrase del libro: «${ctx.sentence}»` : '';
+    return { ...zh, mr: ctx.helpLang === 'zh' ? zh.mr : mrT.it,
+      ex: `Scrivi una sola frase italiana breve e naturale (8–12 parole, livello ${lv}) che usi la parola «${lemma}» (${pos}) nel suo senso più comune. Riga 2: la traduzione inglese. Nient'altro.`,
+      fr: `Sei un dizionario monolingue italiano per studenti (livello ${lv}). Parola: «${lemma}» (${pos}).${sent}\nDai una definizione semplice in italiano (1–2 righe) del senso usato nella frase (altrimenti del senso più comune), poi un breve esempio su una nuova riga. Testo semplice, senza titoli né markdown.`,
+      mn: ctx.helpLang === 'zh' ? zh.mn : `Per la parola italiana «${lemma}» (${pos}), scrivi una sola frase (max 25 parole): un'immagine o un trucco per ricordarla. Nient'altro.`,
+      m4: ctx.helpLang === 'zh' ? zh.m4 : `Parola italiana «${lemma}» (${pos}). Scrivi esattamente quattro righe, max 30 parole ciascuna, nient'altro:\nTraduzioni: inglese … ; francese …\nFamiglia: parole della stessa famiglia, poi radice + affissi\nEtimologia: origine (latino, ecc.)\nMemoria: un'immagine o un trucco per ricordarla` };
+  }
+  if (LANG === 'en') {
+    const sent = ctx.sentence ? `\nSentence from the book: "${ctx.sentence}"` : '';
+    return { ...zh, mr: ctx.helpLang === 'zh' ? zh.mr : mrT.en,
+      ex: `Write one short, natural English sentence (8–12 words, level ${lv}) that uses the word "${lemma}" (${pos}) in its most common sense. Line 2: its Chinese translation. Nothing else.`,
+      fr: `You are a monolingual English learner's dictionary (level ${lv}). Word: "${lemma}" (${pos}).${sent}\nGive a simple English definition (1–2 lines) of the sense used in the sentence (otherwise the most common sense), then a short example on a new line. Plain text, no headings or markdown.`,
+      mn: ctx.helpLang === 'zh' ? zh.mn : `For the English word "${lemma}" (${pos}), write one sentence (max 25 words): an image or trick to remember it. Nothing else.`,
+      m4: ctx.helpLang === 'zh' ? zh.m4 : `English word "${lemma}" (${pos}). Write exactly four lines, max 30 words each, nothing else:\nTranslations: French … ; Italian …\nFamily: words of the same family, then root + affixes\nEtymology: origin (Latin, Old English, etc.)\nMemory: an image or trick to remember it` };
+  }
+  const sent = ctx.sentence ? `\nPhrase du livre : « ${ctx.sentence} »` : '';
+  return {
+    ex: `Écris une seule phrase française courte et naturelle (8 à 12 mots, niveau ${lv}) qui utilise le mot « ${lemma} » (${pos}) dans son sens le plus courant. Ligne 2 : sa traduction anglaise. Rien d'autre.`,
+    fr: `Tu es un dictionnaire monolingue français pour apprenants (niveau ${lv}). Mot : « ${lemma} » (${pos}).${sent}\nDonne une définition simple en français (1 à 2 lignes) du sens utilisé dans la phrase (sinon du sens le plus courant), puis un court exemple sur une nouvelle ligne. Texte brut, sans titre ni markdown.`,
+    zh: zh.zh,
+    mr: ctx.helpLang === 'zh' ? zh.mr : mrT.fr,
+    mn: ctx.helpLang === 'zh' ? zh.mn : `Pour le mot français « ${lemma} » (${pos}), écris une seule phrase (25 mots max) : une image ou une astuce pour s'en souvenir. Rien d'autre.`,
+    m4: ctx.helpLang === 'zh' ? zh.m4 : `Mot français « ${lemma} » (${pos}). Écris exactement quatre lignes, 30 mots maximum chacune, rien d'autre :\nTrilingue: anglais … ; italien …\nFamille: mots de la même famille (avec catégorie), puis découpage racine + affixes\nÉtymologie: origine (latin, etc.)\nMémoire: une image ou une astuce pour s'en souvenir`,
+  };
+}
+const aiConsented = () => { try { return localStorage.getItem('aiOk') === '1'; } catch (e) { return false; } };
+
+// ---------- speech ----------
+let voices = [];
+function loadVoices() { try { voices = speechSynthesis.getVoices().filter((v) => v.lang && v.lang.toLowerCase().startsWith(LANG)); } catch (e) { voices = []; } }
+try { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; } catch (e) {}
+const CLAUDE_VOICES = [['', 'Claude'], ['buttery', 'Claude · Buttery'], ['airy', 'Claude · Airy'], ['glassy', 'Claude · Glassy'], ['rounded', 'Claude · Rounded']];
+// iPad: speech is silenced by the mute switch unless the page's audio session is "playback";
+// ask for that (Safari 17+) and also start a silent media element, which switches the session the old way
+let silentAudio = null;
+function silentWav() {
+  const n = 8000, buf = new ArrayBuffer(44 + n * 2), d = new DataView(buf), w = (o, t) => { for (let i = 0; i < t.length; i++) d.setUint8(o + i, t.charCodeAt(i)); };
+  w(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true);
+  d.setUint32(24, 8000, true); d.setUint32(28, 16000, true); d.setUint16(32, 2, true); d.setUint16(34, 16, true); w(36, 'data'); d.setUint32(40, n * 2, true);
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+function audioUnlock() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
+  try {
+    if (!silentAudio) { silentAudio = new Audio(silentWav()); silentAudio.loop = true; silentAudio.setAttribute('playsinline', ''); }
+    const p = silentAudio.play(); if (p && p.catch) p.catch((e) => { S.audioErr = e?.name || 'play failed'; });
+    clearTimeout(S.silentT); S.silentT = setTimeout(() => { if (!S.readAloud) try { silentAudio.pause(); } catch (e) { /* ignore */ } }, 30000);
+  } catch (e) { S.audioErr = e?.name || String(e); }
+}
+document.addEventListener('pointerdown', function unlockSpeech() {
+  document.removeEventListener('pointerdown', unlockSpeech, true);
+  audioUnlock();
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) { /* no speech here */ }
+}, true);
+function audioTest(out) {
+  const st = settings();
+  const info = [`Claude voice: ${S.tts ? 'available' : 'not available' + (S.ttsErr ? ' (' + S.ttsErr + ')' : '')}`, `device voices (${LANG}): ${voices.length}`, `speechSynthesis: ${typeof speechSynthesis !== 'undefined' ? 'yes' : 'no'}`, `session: ${navigator.audioSession ? navigator.audioSession.type : 'n/a'}`, `media: ${S.audioErr || (silentAudio && !silentAudio.paused ? 'playing' : 'off')}`];
+  audioUnlock();
+  out.textContent = info.join(' · ') + ' · testing…';
+  const txt = LANGS[LANG].test;
+  if (S.tts && st.ttsVoice !== 'device') {
+    const t0 = Date.now();
+    S.tts.speak(txt, { language: LANG, rate: st.ttsRate || 0.95, ...(st.ttsVoice ? { voice: st.ttsVoice } : {}) })
+      .then(() => { out.textContent = info.join(' · ') + ` · Claude voice OK (${((Date.now() - t0) / 1000).toFixed(1)} s)`; })
+      .catch((e) => { out.textContent = info.join(' · ') + ` · Claude voice error: ${e?.code || e?.name || e?.message || e}`; deviceSpeak(txt); });
+  } else {
+    try {
+      const u = new SpeechSynthesisUtterance(txt); u.lang = LANGS[LANG].bcp;
+      const bv = bestVoice(); if (bv) { u.voice = bv; u.lang = bv.lang; } out.dataset.v = bv ? bv.name + ' ' + (bv.voiceURI || '') : '';
+      u.onend = () => { out.textContent = info.join(' · ') + ` · device voice finished (${out.dataset.v || 'default'})`; };
+      u.onerror = (ev) => { out.textContent = info.join(' · ') + ' · device voice error: ' + ev.error; };
+      speechSynthesis.speak(u);
+    } catch (e) { out.textContent = info.join(' · ') + ' · device voice error: ' + (e.message || e); }
+  }
+}
+function speak(text) {
+  const st = settings();
+  const list = (Array.isArray(text) ? text : [text]).filter(Boolean).map((x) => String(x).slice(0, 1000));
+  if (!list.length) return;
+  if (S.tts && st.ttsVoice !== 'device') {
+    try { speechSynthesis.cancel(); } catch (e) {}
+    const opts = { language: LANG, rate: st.ttsRate || 0.95 };
+    if (st.ttsVoice) opts.voice = st.ttsVoice;
+    const arg = list.length === 1 ? list[0] : list.map((t) => ({ text: t, language: LANG, ...(st.ttsVoice ? { voice: st.ttsVoice } : {}) }));
+    const t0 = Date.now();
+    clearTimeout(S.ttsWatch);
+    S.ttsWatch = setTimeout(() => {
+      if ((S.ttsStarted || 0) >= t0) return;
+      toast(`Claude voice silent (${S.ttsState || 'no state'}${S.ttsReason ? ', ' + S.ttsReason : ''}); using device voice`);
+      try { S.tts.stop(); } catch (e) { /* ignore */ }
+      deviceSpeak(text);
+    }, 6000);
+    S.tts.speak(arg, opts).then(() => clearTimeout(S.ttsWatch)).catch((e) => {
+      clearTimeout(S.ttsWatch);
+      const code = e?.code || e?.name || 'error';
+      if (code === 'viewer_stopped' || code === 'replaced' || code === 'aborted') return;
+      if (code === 'not_granted') S.tts = null;
+      deviceSpeak(text, code);
+    });
+    return;
+  }
+  deviceSpeak(text);
+}
+let speechWarned = false;
+function deviceSpeak(text, why) {
+  audioUnlock();
+  const list = (Array.isArray(text) ? text : [text]).filter(Boolean);
+  if (typeof speechSynthesis === 'undefined') { if (!speechWarned) { speechWarned = true; toast('Audio unavailable here' + (why ? ` (${why})` : '')); } return; }
+  try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch (e) {}
+  for (const t of list) deviceSpeak1(t);
+  if (why && !speechWarned) { speechWarned = true; toast(`Claude voice failed (${why}); using device voice`); }
+}
+function bestVoice() {
+  const want = settings().voice; const pick = want && (voices.find((x) => x.voiceURI === want) || voices.find((x) => x.name === want));
+  if (pick) return pick;
+  const bcp = LANGS[LANG].bcp.toLowerCase();
+  const score = (x) => (/premium/i.test(x.name + x.voiceURI) ? 4 : /enhanced|siri|neural|natural/i.test(x.name + x.voiceURI) ? 3 : 0) + (x.lang.replace('_', '-').toLowerCase() === bcp ? 1 : 0) + (x.localService === false ? 0 : 0.5);
+  return voices.slice().sort((a, b) => score(b) - score(a))[0];
+}
+function deviceSpeak1(text) {
+  try {
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = LANGS[LANG].bcp;
+    const v = bestVoice();
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.rate = settings().ttsRate || 0.95;
+    u.onerror = (ev) => { if (!speechWarned && ev.error !== 'interrupted' && ev.error !== 'canceled') { speechWarned = true; toast('Audio: ' + ev.error); } };
+    speechSynthesis.speak(u);
+  } catch (e) { /* no speech here */ }
+}
+
+// ---------- UI pieces ----------
+const ICON_WAVE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>';
+function waveIcon() { const i = document.createElement('span'); i.className = 'wv'; i.innerHTML = ICON_WAVE; return i; }
+let toastTimer;
+function toast(msg, action) {
+  document.querySelector('.toast')?.remove();
+  const t = h('div', { class: 'toast', role: 'status' }, h('span', {}, msg), action ? h('button', { onclick: () => { t.remove(); action.fn(); } }, action.label) : null);
+  document.body.append(t);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.remove(), 4500);
+}
+function topBar(title, back, extra, withUndo) {
+  const undo = withUndo ? iconBtn(ICON_UNDO, 'Undo', undoLast, { disabled: !S.undo.length }) : null;
+  return h('div', { class: 'top' },
+    back ? h('button', { class: 'ghost icon', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
+    h('div', { class: 'title' }, title),
+    extra || null, undo,
+    S.view.name === 'settings' ? null : gearBtn());
+}
+const ICON_UNDO = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
+const ICON_PREV = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
+const ICON_NEXT = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+function iconBtn(svg, label, onclick, extra = {}) { const b = h('button', { class: 'ghost icon', 'aria-label': label, title: label, onclick, ...extra }); b.innerHTML = svg; return b; }
+function gearBtn() {
+  const b = h('button', { class: 'ghost icon gear', onclick: openSettings, 'aria-label': 'Settings', title: 'Settings' });
+  b.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  return b;
+}
+function modal(content) {
+  const m = h('div', { class: 'modal', onclick: (e) => { if (e.target === m) m.remove(); } }, h('div', { class: 'sheet', role: 'dialog' }, content));
+  document.body.append(m);
+  return m;
+}
+function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
+  return go0(view);
+}
+function go0(view) { if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
+let softTimer;
+function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
+
+// navigation history: Back returns to whatever page came before, not a fixed parent
+const navHist = [];
+let navLast = null;
+function trackNav(v) {
+  if (v === navLast) return;
+  const prev = navLast; navLast = v;
+  if (v._back) { delete v._back; return; }
+  if (v.name === 'home') { navHist.length = 0; return; }
+  if (!prev) return;
+  // moving inside the same reader/study session (next chapter, next word list) replaces instead of stacking
+  if (prev.name === v.name && ['read', 'study', 'review', 'settings'].includes(v.name) && prev.bookId === v.bookId) return;
+  navHist.push(prev);
+  if (navHist.length > 40) navHist.shift();
+}
+function goBack(fallback) {
+  const prev = navHist.pop();
+  if (!prev) return fallback ? fallback() : go({ name: 'home' });
+  prev._back = true;
+  go(prev);
+}
+function render() {
+  const v = S.view;
+  trackNav(v);
+  $app.replaceChildren();
+  if (v.name === 'home') return renderHome();
+  if (v.name === 'book') return renderBook(v.id);
+  if (v.name === 'study') return renderStudy();
+  if (v.name === 'review') return renderReview();
+  if (v.name === 'words') return renderWords();
+  if (v.name === 'read') return renderReader();
+  if (v.name === 'notes') return renderNotes();
+  if (v.name === 'names') return renderNames();
+  if (v.name === 'settings') return renderSettings();
+  if (v.name === 'word') return renderWordPage();
+}
+
+// ---------- home ----------
+const dayKey = (x) => `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`;
+function timeCharts() {
+  const days = S.profile.days || {};
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  const wk = [], names = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  for (let i = 0; i < 7; i++) { const d = new Date(monday); d.setDate(monday.getDate() + i); wk.push({ l: names[i], v: days[dayKey(d)] || 0, cur: dayKey(d) === dayKey(now), fut: d > now }); }
+  const weekTotal = wk.reduce((a, x) => a + x.v, 0);
+  // weeks from the first recorded day to now
+  const keys = Object.keys(days).sort();
+  const first = keys.length ? new Date(+keys[0].slice(0, 4), +keys[0].slice(4, 6) - 1, +keys[0].slice(6, 8), 12) : new Date(now);
+  const fm = new Date(first); fm.setDate(first.getDate() - ((first.getDay() + 6) % 7));
+  const weeks = [];
+  for (let m = new Date(Math.min(fm, monday - 7 * 7 * 86400000)); m <= monday; m.setDate(m.getDate() + 7)) {
+    let v = 0; for (let i = 0; i < 7; i++) { const d = new Date(m); d.setDate(m.getDate() + i); v += days[dayKey(d)] || 0; }
+    weeks.push({ l: `${m.getMonth() + 1}/${m.getDate()}`, v, cur: dayKey(m) === dayKey(monday) });
+  }
+  const total = Object.values(days).reduce((a, x) => a + (+x || 0), 0);
+  const bars = (arr, cls) => { const mx = Math.max(60, ...arr.map((x) => x.v)); return h('div', { class: 'bars ' + cls }, arr.map((x) => h('div', { class: 'bc' + (x.cur ? ' cur' : '') + (x.fut ? ' fut' : ''), title: fmtTime(x.v) },
+    h('div', { class: 'bt' }, h('i', { style: `height:${Math.round((100 * x.v) / mx)}%` })), h('span', {}, x.l)))); };
+  const wkBars = bars(weeks, 'scroll');
+  requestAnimationFrame(() => { wkBars.scrollLeft = wkBars.scrollWidth; });
+  return h('div', { class: 'charts' },
+    h('div', { class: 'chart' }, h('div', { class: 'lbl' }, h('span', {}, 'This week'), h('b', {}, fmtTime(weekTotal))), bars(wk, '')),
+    h('div', { class: 'chart' }, h('div', { class: 'lbl' }, h('span', {}, 'Weekly'), h('b', {}, fmtTime(total))), wkBars));
+}
+function homeSteps(books) {
+  const learnN = h('b', {}, '–'), learnSub = h('span', { class: 'sub' }, books.length ? '' : '—');
+  const learn = h('button', { class: 'step primary', disabled: true }, h('span', { class: 'no' }, '01'), h('span', { class: 'nm' }, 'Learn'), learnN, learnSub);
+  let due = 0; const now = Date.now();
+  for (const e of S.words.values()) if (e.s === 'L' && (e.due || 0) <= now) due++;
+  const review = h('button', { class: 'step' + (due ? ' primary2' : ''), disabled: !due, onclick: startReview }, h('span', { class: 'no' }, '02'), h('span', { class: 'nm' }, 'Review'), h('b', {}, due), h('span', { class: 'sub' }, due ? 'Due today' : ''));
+  const rb = books[0]?.[1];
+  const rch = rb ? (rb.pos?.ch ?? Math.max(0, (rb.chapters || []).findIndex((c) => !c.done))) : 0;
+  const read = h('button', { class: 'step', disabled: !rb, onclick: () => openReader(books[0][0], rch, rb.pos?.ch === rch ? rb.pos.sp : 0) }, h('span', { class: 'no' }, '03'), h('span', { class: 'nm' }, 'Read'), h('b', {}, rb ? `${(rb.chapters || []).filter((c) => c.done).length}/${(rb.chapters || []).length}` : '–'), h('span', { class: 'sub' }, rb ? `${rb.title} · ${rb.chapters?.[rch]?.t || ''}` : ''));
+  if (books.length) {
+    const [bookId, b] = books[0];
+    const idx = Math.max(0, (b.chapters || []).findIndex((c) => !c.done));
+    const c = b.chapters?.[idx];
+    if (c) getChapter(c.asset).then((ch) => {
+      const st = chapterStats(ch);
+      const G = GROUPS.find((g) => (st.g[g.key]?.nw || 0) > 0);
+      if (!G) { learnN.textContent = '0'; learnSub.textContent = c.t; return; }
+      const x = st.g[G.key];
+      learnN.textContent = String(x.nw);
+      learnSub.textContent = `${c.t} · ${G.label}`;
+      learn.disabled = false;
+      learn.onclick = () => startStudy(bookId, idx, G.key);
+    }).catch(() => {});
+  }
+  return h('div', { class: 'steps' }, learn, review, read);
+}
+function renderHome() {
+  let sure = 0, learning = 0;
+  for (const e of S.words.values()) { if (e.s === 'S') sure++; else if (e.s === 'L') learning++; }
+  const week = (() => { let s = 0; const d = new Date(); for (let i = 0; i < 7; i++) { const x = new Date(d - i * 86400000); const k = `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`; s += S.profile.days[k] || 0; } return s; })();
+  const fileIn = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importEpub(f); } });
+  const books = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+  const ens = enabledLangs();
+  const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
+  $app.append(topBar('', null, h('span', { class: 'topx' }, lsw, h('button', { class: 'ghost', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, 'Words'))), h('div', { class: 'wrap' },
+    S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
+    S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
+    homeSteps(books),
+    h('div', { class: 'stats' },
+      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
+      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
+      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, 'Today'), h('b', {}, fmtTime(todaySecs())))),
+    timeCharts(),
+    h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
+      h('h2', {}, 'Library'),
+      h('button', { class: 'primary', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB'), fileIn),
+    books.length ? h('div', { class: 'books' }, books.map(([id, b]) => {
+      const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
+      return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), onclick: () => openBook(id) },
+        b.cover ? h('span', { class: 'bcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : null,
+        h('span', { class: 'small mute' }, flag(b.lang || 'fr'), b.author || ''),
+        h('span', { class: 'bt' }, b.title),
+        h('span', { class: 'small mute', style: 'margin-bottom:8px' }, `${done} / ${total} chapters`),
+        h('span', { class: 'bar' }, h('i', { style: `width:${total ? (100 * done) / total : 0}%` })));
+    })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet'))));
+}
+
+// ---------- covers ----------
+async function shrinkImage(blob, maxH = 600) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Cover image unreadable')); i.src = url; });
+    const k = Math.min(1, maxH / img.naturalHeight), w = Math.max(1, Math.round(img.naturalWidth * k)), hh = Math.max(1, Math.round(img.naturalHeight * k));
+    const c = document.createElement('canvas'); c.width = w; c.height = hh;
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, hh); g.drawImage(img, 0, 0, w, hh);
+    return await new Promise((res) => c.toBlob((b) => res(b || blob), 'image/jpeg', 0.86));
+  } finally { URL.revokeObjectURL(url); }
+}
+async function coverFromZip(zip, href) {
+  if (!href) return null;
+  const f = zip.file(href) || zip.file(decodeURIComponent(href));
+  if (!f) return null;
+  const raw = await f.async('blob');
+  const typed = new Blob([raw], { type: /\.png$/i.test(href) ? 'image/png' : /\.gif$/i.test(href) ? 'image/gif' : /\.svg$/i.test(href) ? 'image/svg+xml' : 'image/jpeg' });
+  const small = await shrinkImage(typed);
+  const r = await S.assets.upload(small);
+  return r.id;
+}
+// set or replace a book's cover from an EPUB or an image file
+async function pickCover(bookId) {
+  const inp = h('input', { type: 'file', accept: '.epub,application/epub+zip,image/*', style: 'display:none' });
+  inp.onchange = async () => {
+    const f = inp.files[0]; inp.remove(); if (!f) return;
+    try {
+      let id = null;
+      if (/^image\//.test(f.type)) id = (await S.assets.upload(await shrinkImage(f))).id;
+      else { const zip = await window.JSZip.loadAsync(f); const bk = await parseEpub(zip, DOMParser); id = await coverFromZip(zip, bk.meta.coverHref); }
+      if (!id) { toast('No cover found'); return; }
+      const b = S.books.get(bookId); b.cover = id; queueWrite(bookId, { cover: id }); render();
+    } catch (e) { toast('Cover failed: ' + (e.message || e)); }
+  };
+  document.body.append(inp); inp.click();
+}
+
+// ---------- import ----------
+async function importEpub(file) {
+  const status = h('p', { class: 'mute' }, 'Reading EPUB…');
+  const m = modal([h('h2', {}, 'Import ' + file.name), status]);
+  try {
+    const zip = await window.JSZip.loadAsync(file);
+    const book = await parseEpub(zip, DOMParser);
+    const list = h('div', { class: 'list' });
+    const checks = book.chapters.map((c, i) => {
+      const cb = h('input', { type: 'checkbox' });
+      cb.checked = c.words >= 80;
+      list.append(h('label', {}, cb, h('span', { style: 'flex:1' }, c.title), h('span', { class: 'small mute' }, `${c.words} words`)));
+      return cb;
+    });
+    const det = LANGS[book.meta.lang] ? book.meta.lang : LANG;
+    const langSel = h('select', { class: 'langsel' }, Object.keys(LANGS).map((l) => { const o = h('option', { value: l }, LANGS[l].native); if (l === det) o.selected = true; return o; }));
+    const langWarn = h('label', { class: 'setrow', style: 'margin:4px 0 8px' }, h('span', {}, 'Language'), langSel);
+    const go1 = h('button', { class: 'primary' }, 'Import');
+    m.querySelector('.sheet').replaceChildren(
+      h('h2', {}, book.meta.title), h('p', { class: 'mute small' }, `${book.meta.author || ''} · ${book.chapters.length} chapters (${book.tocSource === 'toc' ? 'from TOC' : 'by file'})`),
+      ...[langWarn, list,
+      h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), go1)].filter(Boolean));
+    go1.onclick = async () => {
+      const chosen = book.chapters.filter((_, i) => checks[i].checked);
+      if (!chosen.length) return;
+      go1.disabled = true;
+      const bl = langSel.value;
+      if (!enabledLangs().includes(bl)) saveSettings({ langs: { ...DEFAULT_SETTINGS.langs, ...(settings().langs || {}), [bl]: true } });
+      setLang(bl);
+      const st = h('p', { class: 'mute' }, 'Loading lexicon…');
+      m.querySelector('.sheet').replaceChildren(h('h2', {}, book.meta.title), st);
+      await loadLexicon((n, got) => { st.textContent = `Loading lexicon ${n} ${(got / 1e6).toFixed(1)} MB…`; });
+      st.textContent = 'Analysing words…';
+      await sleep(30);
+      const a = analyseBook(chosen, S.forms, S.lex, S.names, LANG);
+      const id = 'book-' + Date.now().toString(36);
+      const chapters = [];
+      for (let i = 0; i < chosen.length; i++) {
+        st.textContent = `Saving chapter ${i + 1} / ${chosen.length}…`;
+        const assetId = await putJson({ title: chosen[i].title, paras: chosen[i].paras, ...a.chapters[i] });
+        const summary = {};
+        for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
+        chapters.push({ t: chosen[i].title.slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
+      }
+      st.textContent = 'Saving…';
+      const countsAsset = await putJson(a.bookCount);
+      let cover = null;
+      try { st.textContent = 'Saving cover…'; cover = await coverFromZip(zip, book.meta.coverHref); } catch (e) { console.warn('cover', e); }
+      const doc = { title: book.meta.title.slice(0, 300), author: (book.meta.author || '').slice(0, 200), lang: LANG, added: Date.now(), opened: Date.now(), chapters, counts: countsAsset, ...(cover ? { cover } : {}) };
+      S.books.set(id, doc);
+      queueWrite(id, doc, true);
+      m.remove();
+      openBook(id);
+    };
+  } catch (e) {
+    console.error(e);
+    status.className = 'err';
+    status.textContent = 'Import failed: ' + (e.message || e);
+    m.querySelector('.sheet').append(h('button', { onclick: () => m.remove() }, 'Close'));
+  }
+}
+
+// ---------- book ----------
+const countsCache = new Map();
+async function openBook(id) {
+  const b = S.books.get(id);
+  if (b) { b.opened = Date.now(); queueWrite(id, { opened: b.opened }); setLang(b.lang || 'fr'); }
+  go({ name: 'book', id });
+}
+function renderBook(id) {
+  const b = S.books.get(id);
+  if (!b) return go({ name: 'home' });
+  const body = h('div', { class: 'wrap' },
+    h('div', { class: 'bkhead' },
+      h('button', { class: 'bkcov' + (b.cover ? '' : ' empty'), 'aria-label': b.cover ? 'Change cover' : 'Add cover', title: b.cover ? 'Change cover' : 'Add cover', onclick: () => pickCover(id) },
+        b.cover ? h('img', { src: '_blob/' + b.cover, alt: '' }) : h('span', {}, '+')),
+      h('div', {},
+        h('p', { class: 'small mute', style: 'margin:0' }, flag(b.lang || 'fr'), b.author || ''),
+        h('h1', {}, b.title))));
+  const list = h('div', {});
+  body.append(bookNotesRow(id), h('div', { class: 'booktools' },
+    h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
+    h('button', { onclick: () => go({ name: 'names', bookId: id }) }, 'Names')), list);
+  $app.append(topBar(b.title, () => go({ name: 'home' })), body);
+  const needLex = loadLexicon();
+  (b.chapters || []).forEach((c, idx) => {
+    const box = h('div', { class: 'chap' }, h('div', { class: 'row1' }, h('span', { class: 'ct' }, c.t), h('span', { class: 'small mute' }, 'Loading…')));
+    list.append(box);
+    Promise.all([getChapter(c.asset), needLex]).then(([ch]) => fillChapter(box, id, b, c, idx, ch)).catch((e) => { box.querySelector('.small').textContent = e.message; });
+  });
+}
+function chapterStats(ch) {
+  const minC = settings().minCount;
+  const g = {};
+  let known = 0, knownL = 0;
+  for (const [lemma, e] of Object.entries(ch.words)) {
+    const st = S.words.get(lemma)?.s;
+    if (st === 'S') known += e.c;
+    if (st === 'S' || st === 'L') knownL += e.c;
+    const x = (g[e.g] = g[e.g] || { nw: 0, rv: 0, sure: 0 });
+    if (st === 'S') x.sure++;
+    else if (e.c >= minC) { if (st === 'L') x.rv++; else x.nw++; }
+  }
+  return { g, cov: ch.tokens ? known / ch.tokens : 0, covL: ch.tokens ? knownL / ch.tokens : 0 };
+}
+function fillChapter(box, bookId, b, c, idx, ch) {
+  const st = chapterStats(ch);
+  box.classList.toggle('done', !!c.done);
+  S.openDone = S.openDone || new Set();
+  const key = bookId + ':' + idx;
+  const collapsed = c.done && !S.openDone.has(key);
+  box.classList.toggle('collapsed', collapsed);
+  if (collapsed) {
+    box.replaceChildren(h('button', { class: 'crow', onclick: () => { S.openDone.add(key); fillChapter(box, bookId, b, c, idx, ch); } },
+      h('span', { class: 'cno' }, ROMAN(idx + 1)), h('span', { class: 'ct' }, c.t), h('span', { class: 'small mute' }, `${(st.cov * 100).toFixed(0)}%`), h('span', { class: 'cdone' }, '✓ Done'), h('span', { class: 'chev' }, '▾')));
+    return;
+  }
+  const doneBtn = h('button', { class: 'small ' + (c.done ? 'primary' : ''), onclick: () => { c.done = !c.done; S.openDone?.delete(key); queueWrite(bookId, { chapters: b.chapters }); fillChapter(box, bookId, b, c, idx, ch); } }, c.done ? '✓ Done' : 'Mark done');
+  box.replaceChildren(
+    h('div', { class: 'chead' },
+      h('div', { class: 'ctitle' },
+        h('span', { class: 'cno' }, ROMAN(idx + 1)),
+        h('span', { class: 'ct' }, c.t),
+        h('span', { class: 'cov small mute' }, `Coverage ${(st.cov * 100).toFixed(1)}% · ${(st.covL * 100).toFixed(1)}% with Studying`)),
+      h('div', { class: 'cact' }, h('button', { class: 'small', onclick: () => openReader(bookId, idx, 0) }, 'Read'), doneBtn)),
+    h('div', { class: 'groups' }, GROUPS.map((G) => {
+      const x = st.g[G.key] || { nw: 0, rv: 0, sure: 0 };
+      const n = x.nw + x.rv;
+      return h('div', { class: 'gtile' + (n ? '' : ' zero') },
+        h('button', { class: `grp lv${G.key}`, disabled: !n && !x.sure, onclick: () => go({ name: 'words', filter: { bookId, chIdx: idx, gKey: G.key } }) },
+          h('b', {}, G.label), h('span', { class: 'gnum' }, String(x.nw)), h('span', { class: 'small mute' }, x.rv ? `new · ${x.rv} seen` : 'new')),
+        n ? h('button', { class: 'gsure', 'aria-label': G.label + ' mark all Sure', onclick: () => bulkSure(ch, G, box, bookId, b, c, idx) }, 'All Sure') : null);
+    })));
+}
+function bulkSure(ch, G, box, bookId, b, c, idx) {
+  const lemmas = Object.entries(ch.words).filter(([l, e]) => e.g === G.key && S.words.get(l)?.s !== 'S').map(([l]) => l);
+  const m = modal([h('h2', {}, `Mark ${lemmas.length} ${G.label} words as Sure?`),
+    h('div', { style: 'display:flex;gap:10px;justify-content:flex-end' }, h('button', { onclick: () => m.remove() }, 'Cancel'),
+      h('button', { class: 'primary', onclick: () => { m.remove(); setStatus(lemmas, 'S', `${c.t} ${G.label} all Sure`); toast(`${lemmas.length} words marked Sure`, { label: 'Undo', fn: undoLast }); render(); } }, 'Mark all Sure'))]);
+}
+
+// ---------- study ----------
+async function startStudy(bookId, chIdx, gKey) {
+  const b = S.books.get(bookId);
+  const c = b.chapters[chIdx];
+  const [ch, counts] = await Promise.all([getChapter(c.asset), countsCache.get(b.counts) || getChapter(b.counts)]);
+  countsCache.set(b.counts, counts);
+  const minC = settings().minCount;
+  const items = Object.entries(ch.words)
+    .filter(([l, e]) => e.g === gKey && !S.words.get(l)?.s && e.c >= minC)
+    .sort((x, y) => (counts[y[0]] || 0) - (counts[x[0]] || 0) || y[1].c - x[1].c)
+    .map(([l]) => l);
+  S.view = { name: 'study', bookId, chIdx, gKey, ch, counts, items, i: 0, history: [], done: 0, title: `${c.t} · ${GROUPS.find((g) => g.key === gKey).label}` };
+  startTick();
+  render();
+  window.scrollTo(0, 0);
+}
+function studyAfterUndo(u) {
+  const v = S.view;
+  // step back to the undone word when it is the previous one
+  if (v.history.length && u.changes.some((c) => c.lemma === v.items[v.history[v.history.length - 1]])) v.i = v.history.pop();
+  render();
+}
+let timerEl, timerInt;
+function renderStudy() {
+  const v = S.view;
+  clearInterval(timerInt);
+  timerEl = h('span', { class: 'timer small mute', title: 'Time today' }, fmtTime(todaySecs()));
+  timerInt = setInterval(() => { if (timerEl.isConnected) timerEl.textContent = fmtTime(todaySecs()); else clearInterval(timerInt); }, 1000);
+  const back = () => go({ name: 'book', id: v.bookId });
+  const prevBtn = iconBtn(ICON_UNDO, 'Undo', () => { if (S.undo.length) undoLast(); else if (v.history.length) { v.i = v.history.pop(); render(); } }, { disabled: !S.undo.length && !v.history.length });
+  const total = v.items.length;
+  const cnt = v.i < total ? h('span', { class: 'small mute topcnt' }, `${v.i + 1} / ${total}`) : null;
+  const tb = topBar(v.title, back, h('span', { style: 'display:flex;gap:10px;align-items:center' }, cnt, timerEl, prevBtn), false);
+  tb.classList.add('withprog');
+  tb.append(h('div', { class: 'topprog', 'aria-hidden': 'true' }, h('i', { style: `width:${total ? (100 * Math.min(v.i, total)) / total : 0}%` })));
+  $app.append(tb);
+  const wrap = h('div', { class: 'wrap fixed', style: 'padding-top:4px' });
+  $app.append(wrap);
+  fitFixed(wrap);
+  if (v.i >= total) {
+    stopTick(); flushTime();
+    wrap.append(h('div', { class: 'center' }, h('div', { style: 'font:700 40px/1 Raleway,sans-serif;letter-spacing:-.02em' }, 'Done'), h('p', { class: 'mute' }, `${total} words`),
+      h('div', { style: 'display:flex;gap:10px' }, h('button', { onclick: () => { v.i = 0; v.history = []; startTick(); render(); } }, 'Again'), h('button', { class: 'primary', onclick: back }, 'Back to book'))));
+    return;
+  }
+  const lemma = v.items[v.i];
+  const e = v.ch.words[lemma];
+  const lx = S.lex?.[lemma] || {};
+  const st = S.words.get(lemma)?.s;
+  const G = GROUPS.find((g) => g.key === e.g);
+  const sentence = e.ex[0] || '';
+
+  // head: word, ipa, pills
+  const head = h('div', { class: 'panel head' },
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' },
+      h('span', { class: `pill lv lv${e.g}` }, (e.lv || 'Off-list') + (lx.est ? ' EST' : '')),
+      st === 'L' ? h('span', { class: 'pill' }, 'Seen') : h('span', { class: 'pill' }, 'NEW'),
+      h('span', { class: 'pill' }, `${e.c}× chapter · ${v.counts[lemma] || e.c}× book`)),
+    h('div', { class: 'word', lang: LANG }, lemma),
+    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())),
+    h('div', { class: 'small mute', style: 'margin-top:8px' }, 'Forms: ' + Object.keys(e.f).join(', ')));
+
+  // sentences
+  const forms = Object.keys(e.f);
+  const markSentence = (s) => {
+    const out = []; let last = 0;
+    for (const w of wordsOf(s, LANG)) {
+      if (forms.includes(w.t.toLowerCase().replace(/’/g, "'"))) { out.push(s.slice(last, w.start), h('mark', {}, w.t)); last = w.start + w.t.length; }
+    }
+    out.push(s.slice(last));
+    return out;
+  };
+  const sentPanel = h('div', { class: 'panel' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, { pos: lx.p?.[0] || e.pos, level: e.lv }));
+
+  // dictionaries
+  const ctx = { sentence, pos: lx.p?.[0] || e.pos, level: e.lv };
+  const dictPanel = h('div', { class: 'panel' }, dictBlock(lemma, lx, ctx));
+  const helpPanel = h('div', { class: 'panel' }, infoBlock(lemma, lx, { ...ctx, helpLang: settings().helpLang }));
+
+  const actions = h('div', { class: 'actions dock split' },
+    h('button', { onclick: () => answer('S') }, 'SURE'),
+    h('button', { class: 'primary', onclick: () => answer('L') }, 'STUDY'));
+
+  wrap.append(h('div', { class: 'study' },
+    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, sentPanel),
+    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, dictPanel, conjBlock(lemma), helpPanel)), actions);
+
+  setTimeout(() => autoPlay(lemma), 150);
+  // warm the next word's French definition
+  const nxt = v.items[v.i + 1];
+  if (nxt && settings().autoFr && aiConsented() && true) {
+    const ne = v.ch.words[nxt];
+    askAI('fr', nxt, { sentence: ne.ex[0] || '', pos: S.lex?.[nxt]?.p?.[0] || ne.pos, level: ne.lv }).catch(() => {});
+  }
+}
+// study + word pages on wide screens: page itself doesn't scroll, each column scrolls on its own
+function fitFixed(wrap) {
+  const fit = () => { if (!wrap.isConnected) { removeEventListener('resize', fit); return; } wrap.style.height = Math.max(320, innerHeight - wrap.getBoundingClientRect().top - (window.scrollY || 0)) + 'px'; };
+  requestAnimationFrame(fit);
+  addEventListener('resize', fit);
+}
+function aiSlot(body, kind, lemma, ctx, btnLabel) {
+  if (settings().autoFr && aiConsented()) { fillAI(body, kind, lemma, ctx); return; }
+  aiGet(lemma).then((c) => {
+    if (c[kind]) { body.dataset.loaded = '1'; showAI(body, kind, c[kind]); }
+    else body.replaceChildren(h('button', { class: 'small', onclick: () => fillAI(body, kind, lemma, ctx) }, btnLabel));
+  });
+}
+function autoPlay(lemma) {
+  const st = settings();
+  if (!st.autoSpeak && !st.autoSpeakEx) return;
+  if (!st.autoSpeakEx) return speak(lemma);
+  getExamples(lemma).then((ex) => { const first = ex?.[0]?.[0]; speak(st.autoSpeak ? [lemma, first] : [first]); });
+}
+// ---------- example sentences (Tatoeba, prebuilt shards in data/fr/ex) ----------
+const exCache = new Map();
+async function getExamples(w) {
+  const k = wiktShard(w);
+  if (!exCache.has(k)) exCache.set(k, fetch(`data/${LANG}/ex/${k}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+  const sh = await exCache.get(k);
+  return sh[w] || null;
+}
+function markLemma(s, lemma) {
+  const out = []; let last = 0;
+  for (const w of wordsOf(s, LANG)) {
+    const hit = S.forms ? lookup(w.t, S.forms) : null;
+    if ((hit?.lemma || w.t.toLowerCase()) === lemma) { out.push(s.slice(last, w.start), h('mark', {}, w.t)); last = w.start + w.t.length; }
+  }
+  out.push(s.slice(last));
+  return out;
+}
+function exampleRow(fr, en, zh, lemma) {
+  return h('div', { class: 'exrow' },
+    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr), 'aria-label': 'Play sentence' }, waveIcon()), h('span', {}, markLemma(fr, lemma))),
+    en || zh ? h('p', { class: 'extr small mute' }, [en, zh].filter(Boolean).join('  ·  ')) : null);
+}
+function exampleBlock(lemma, ctx, max = 3) {
+  const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
+  (async () => {
+    const ex = await getExamples(lemma);
+    if (ex?.length) { box.replaceChildren(...ex.slice(0, max).map(([fr, en, zh]) => exampleRow(fr, en, zh, lemma))); return; }
+    const r = await getWikt(lemma);
+    if (r?.ex && r.ex.length <= 140) { box.replaceChildren(exampleRow(r.ex, '', '', lemma)); return; }
+    const cached = (await aiGet(lemma))?.ex;
+    const fromAI = (t) => { const [fr, en] = t.split(/\n+/).map((x) => x.trim()); box.replaceChildren(exampleRow(fr || t, en || '', '', lemma)); };
+    if (cached) return fromAI(cached);
+    box.replaceChildren(h('button', { class: 'small', onclick: async () => { box.replaceChildren(h('span', { class: 'mute' }, '…')); try { fromAI(await askAI('ex', lemma, ctx)); } catch (e) { box.replaceChildren(h('span', { class: 'err small' }, 'AI unavailable.')); } } }, 'Generate example'));
+  })();
+  return box;
+}
+// ---------- irregular verb conjugation (data/fr/conj.json) ----------
+let conjP = null;
+const getConj = (w) => (conjP = conjP || fetch(`data/${LANG}/conj.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).then((d) => d[w] || null);
+const TENSES = {
+  fr: [['pres', 'Présent'], ['pc', 'Passé composé'], ['imp', 'Imparfait'], ['fut', 'Futur'], ['ps', 'Passé simple'], ['cond', 'Conditionnel'], ['subj', 'Subjonctif']],
+  it: [['pres', 'Presente'], ['pc', 'Passato prossimo'], ['imp', 'Imperfetto'], ['fut', 'Futuro'], ['ps', 'Passato remoto'], ['cond', 'Condizionale'], ['subj', 'Congiuntivo']],
+};
+const AUX = {
+  avoir: ['ai', 'as', 'a', 'avons', 'avez', 'ont'], 'être': ['suis', 'es', 'est', 'sommes', 'êtes', 'sont'],
+  avere: ['ho', 'hai', 'ha', 'abbiamo', 'avete', 'hanno'], essere: ['sono', 'sei', 'è', 'siamo', 'siete', 'sono'],
+};
+function conjBlock(lemma) {
+  const box = h('div', { class: 'lksec conj', hidden: true });
+  const L = LANG;
+  getConj(lemma).then((c) => {
+    if (!c || L !== LANG) return;
+    box.hidden = false;
+    if (L === 'en') {
+      const rows = [['Past', c.past], ['Past participle', c.pp], ['3rd person', c.s3], ['-ing', c.ing]].filter((r) => r[1]);
+      const grid = h('div', { class: 'cgrid en', lang: 'en' }, rows.map(([k, v]) => h('div', { class: 'cf' }, h('span', { class: 'cp' }, k + ' '), h('b', {}, v))));
+      const extra = c.pres ? h('div', { class: 'cgrid', lang: 'en' }, ['I', 'you', 'he/she', 'we', 'you', 'they'].map((p, i) => h('div', { class: 'cf' }, h('span', { class: 'cp' }, p + ' '), h('b', {}, `${c.pres[i]} · ${c.pt[i]}`)))) : null;
+      box.append(...[h('div', { class: 'lbl' }, 'Irregular verb'), grid, extra].filter(Boolean));
+      return;
+    }
+    const PR = L === 'it' ? ['io', 'tu', 'lui', 'noi', 'voi', 'loro'] : ['je', 'tu', 'il', 'nous', 'vous', 'ils'];
+    const pron = (i, f) => (L === 'fr' && i === 0 && /^[aeiouyhâéèêîôœ]/i.test(f) ? "j'" : PR[i] + ' ');
+    const ppOf = (i) => (L === 'it' && c.aux === 'essere' && i >= 3 ? c.pp.replace(/o$/, 'i') : c.pp);
+    const forms = (k) => (k === 'pc' ? (AUX[c.aux] || AUX[L === 'it' ? 'avere' : 'avoir']).map((a, i) => `${a} ${ppOf(i)}`) : c[k]);
+    const avail = TENSES[L].filter(([k]) => (k === 'pc' ? c.pp : c[k]));
+    let cur = avail[0][0];
+    const tabs = h('div', { class: 'ctabs' });
+    const grid = h('div', { class: 'cgrid', lang: L });
+    const draw = () => {
+      tabs.replaceChildren(...avail.map(([k, n]) => h('button', { class: 'ctab' + (k === cur ? ' on' : ''), onclick: () => { cur = k; draw(); } }, n)));
+      const subj = cur === 'subj';
+      const sp = (i) => (!subj ? '' : L === 'it' ? 'che ' : i === 2 || i === 5 ? "qu'" : 'que ');
+      grid.replaceChildren(...forms(cur).map((f, i) => h('div', { class: 'cf' }, h('span', { class: 'cp' }, sp(i) + (f === '-' ? '' : pron(i, f))), h('b', {}, f))));
+    };
+    draw();
+    box.append(h('div', { class: 'lbl' }, 'Conjugation'), h('div', { class: 'cmeta small' }, h('span', {}, `${c.aux} + ${c.pp}`), c.gp ? h('span', {}, c.gp) : null), tabs, grid);
+  });
+  return box;
+}
+// ---------- built-in Wiktionnaire (prebuilt shards in data/fr/wikt) ----------
+const wiktCache = new Map();
+function wiktShard(w) {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(w)) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }
+  return String(h % 64).padStart(2, '0');
+}
+async function getWikt(w) {
+  const k = wiktShard(w);
+  if (!wiktCache.has(k)) wiktCache.set(k, fetch(`data/${LANG}/wikt/${k}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+  const sh = await wiktCache.get(k);
+  return sh[w] || null;
+}
+const deacc = (x) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function cognate(fr, other) {
+  const a = deacc(fr), b = deacc(other);
+  if (a.length < 3 || b.length < 3) return a === b;
+  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  if (p >= 4 || (p >= 3 && Math.min(a.length, b.length) <= 5)) return true;
+  // edit distance ratio
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length] / Math.max(a.length, b.length) <= 0.4;
+}
+const AFFIX = {
+  fr: { pre: ['anti', 'contre', 'entre', 'sur', 'sous', 'super', 'trans', 'inter', 'pré', 'pro', 'dé', 'dés', 'mé', 'mal', 'mis', 're', 'ré', 'in', 'im', 'il', 'ir', 'en', 'em', 'co', 'con', 'com', 'para', 'auto'],
+    suf: ['issement', 'ement', 'ment', 'ation', 'ition', 'tion', 'sion', 'eur', 'euse', 'rice', 'able', 'ible', 'ité', 'age', 'esse', 'ier', 'ière', 'iste', 'isme', 'ette', 'oir', 'oire', 'ure', 'ance', 'ence', 'eux', 'if', 'ive', 'al', 'elle', 'ique', 'ifier', 'iser'],
+    stem: (st) => [st, st + 'e', st + 'er', st + 'ir', st + 're'] },
+  it: { pre: ['anti', 'contro', 'sopra', 'sotto', 'super', 'tras', 'inter', 'pre', 'pro', 'dis', 'ri', 'in', 'im', 'il', 'ir', 'con', 'com', 'co', 'auto', 'para', 's'],
+    suf: ['mento', 'zione', 'sione', 'tore', 'trice', 'bile', 'ità', 'aggio', 'ezza', 'iere', 'ista', 'ismo', 'etto', 'etta', 'ino', 'ina', 'oso', 'osa', 'ale', 'ico', 'izzare', 'ificare', 'mente', 'ante', 'ente', 'anza', 'enza'],
+    stem: (st) => [st, st + 'o', st + 'a', st + 'e', st + 'are', st + 'ere', st + 'ire'] },
+  en: { pre: ['anti', 'counter', 'over', 'under', 'super', 'trans', 'inter', 'pre', 'pro', 'dis', 'mis', 're', 'un', 'in', 'im', 'il', 'ir', 'non', 'co', 'auto', 'sub', 'out'],
+    suf: ['ness', 'ment', 'ation', 'tion', 'sion', 'able', 'ible', 'ity', 'ful', 'less', 'ish', 'ist', 'ism', 'ly', 'ous', 'ive', 'al', 'ize', 'ify', 'ship', 'hood', 'er', 'or'],
+    stem: (st) => [st, st + 'e', st.endsWith('i') ? st.slice(0, -1) + 'y' : st] },
+};
+function affixSplit(w) {
+  const L = S.lex || {}, A = AFFIX[LANG];
+  for (const p of [...A.pre].sort((x, y) => y.length - x.length)) {
+    if (w.startsWith(p) && w.length - p.length >= 4) { const rest = w.slice(p.length); if (L[rest]) return [p + '-', rest]; }
+  }
+  for (const sx of [...A.suf].sort((x, y) => y.length - x.length)) {
+    if (w.endsWith(sx) && w.length - sx.length >= 3) {
+      const stem = w.slice(0, -sx.length);
+      for (const c of A.stem(stem)) if (L[c] && c !== w && c.length >= 3 && (L[c].r || 1e9) < 25000) return [c, '-' + sx];
+    }
+  }
+  return null;
+}
+function dictBlock(lemma, lx, ctx) {
+  const box = h('div', { class: 'ai frdef' }, h('span', { class: 'mute' }, '…'));
+  const tabs = h('div', { class: 'tabs' });
+  const { on, seq } = dictCfg();
+  const DL = dictList();
+  const ext = seq.map((k) => DL.find(([x]) => x === k)).filter((d) => d && d[0] !== 'wikt' && on.includes(d[0])).slice(0, 1);
+  const wiktOn = on.includes('wikt');
+  const showWikt = (r) => {
+    if (!r?.d?.length) return false;
+    box.replaceChildren(...r.d.slice(0, 3).map(([pos, gl]) => h('div', { class: 'sense' }, h('div', { class: 'pos' }, pos), h('ol', {}, gl.map((g) => h('li', {}, g))))));
+    if (r.ex && r.ex.length <= 160) box.append(h('p', { class: 'wex', lang: LANG }, r.ex));
+    return true;
+  };
+  let cur = 'wikt';
+  const bWikt = h('button', { class: 'tab on', onclick: () => { cur = 'wikt'; sel(); getWikt(lemma).then((r) => { if (cur === 'wikt' && !showWikt(r)) box.replaceChildren(h('span', { class: 'mute' }, '—')); }); } }, DL[0][1]);
+  const bAI = h('button', { class: 'tab', onclick: () => { cur = 'ai'; sel(); box.replaceChildren(); aiSlot(box, 'fr', lemma, ctx, 'Generate'); } }, 'AI');
+  const sel = () => { bWikt.classList.toggle('on', cur === 'wikt'); bAI.classList.toggle('on', cur === 'ai'); };
+  if (!wiktOn) { cur = 'ai'; bWikt.hidden = true; }
+  tabs.append(bWikt, bAI, ...ext.map(([, name, url]) => h('a', { class: 'tab ext', href: url(lemma), target: '_blank', rel: 'noopener noreferrer' }, name + ' ↗')));
+  if (!wiktOn) { sel(); box.replaceChildren(); aiSlot(box, 'fr', lemma, ctx, 'Generate'); }
+  else getWikt(lemma).then((r) => { if (cur !== 'wikt') return; if (!showWikt(r)) { cur = 'ai'; sel(); box.replaceChildren(); aiSlot(box, 'fr', lemma, ctx, 'Generate'); } });
+  const enBody = h('div', { class: 'dictbody', hidden: true }, lx.en?.length ? h('ol', {}, lx.en.map(([p, g]) => h('li', {}, h('span', { class: 'mute small' }, p + ' '), g))) : h('span', { class: 'mute' }, '—'));
+  const zhBody = h('div', { class: 'dictbody ai', hidden: true });
+  const tog = (label, body, onOpen) => {
+    const b = h('button', { class: 'link', 'aria-expanded': 'false', onclick: () => {
+      body.hidden = !body.hidden; b.setAttribute('aria-expanded', String(!body.hidden)); b.textContent = label + (body.hidden ? ' +' : ' –');
+      if (!body.hidden && onOpen) onOpen();
+    } }, label + ' +');
+    return b;
+  };
+  const openZh = () => {
+    if (zhBody.dataset.loaded) return;
+    zhBody.dataset.loaded = '1';
+    getWikt(lemma).then((r) => {
+      if (r?.zh?.length) { zhBody.replaceChildren(h('div', {}, r.zh.join('；')), h('button', { class: 'link', onclick: (ev) => { ev.target.remove(); const more = h('div', { class: 'ai' }); zhBody.append(more); fillAI(more, 'zh', lemma, ctx); } }, 'AI +')); }
+      else { delete zhBody.dataset.loaded; fillAI(zhBody, 'zh', lemma, ctx); }
+    });
+  };
+  const links = settings().enzh === false ? null : h('div', { class: 'links' }, LANG === 'en' ? null : tog('EN', enBody), tog('ZH', zhBody, openZh));
+  return h('div', {}, tabs, box, links, enBody, zhBody);
+}
+function infoBlock(lemma, lx, ctx) {
+  const tri = h('div', {}, '…'), parts = h('div', {}, '…'), fam = h('div', {}, '…'), ety = h('div', {}, '…');
+  const mn = h('div', { class: 'ai' });
+  const row = (label, body) => h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, label), body);
+  const memOn = settings().memHints !== false;
+  const T = LANGS[LANG].trio;
+  const box = h('div', { class: 'mem' }, row(T.map(([k]) => LANG_NAMES[k]).join(' · '), tri), row('Word parts', parts), row('Related words', fam), row('Etymology', ety), memOn ? row('Memory · roots', mn) : null);
+  if (memOn) aiSlot(mn, 'mr', lemma, ctx, 'Generate');
+  getWikt(lemma).then((r) => {
+    const word = (w) => h('span', { class: 'tw' }, w);
+    const vals = (k) => (k === 'en' && !r?.en?.length ? (lx.en?.[0]?.[1] ? [lx.en[0][1].split(/[;,]/)[0].trim()] : []) : r?.[k] || []);
+    tri.replaceChildren(...T.map(([k, ab]) => { const v = vals(k); return h('div', {}, h('span', { class: 'lang' }, ab), ...(v.length ? v.slice(0, 3).map(word) : [h('span', { class: 'mute' }, '—')])); }));
+    const sp = affixSplit(lemma);
+    const der = (r?.der || []).slice(0, 10);
+    parts.replaceChildren(sp ? h('div', { class: 'split' }, sp.join(' + ')) : h('span', { class: 'mute' }, '—'));
+    parts.closest('.memrow').hidden = !sp;
+    fam.replaceChildren(der.length ? h('div', {}, der.join(' · ')) : h('span', { class: 'mute' }, '—'));
+    ety.replaceChildren(r?.et ? h('span', {}, r.et) : h('span', { class: 'mute' }, '—'));
+  });
+  return box;
+}
+function showAI(body, kind, text) {
+  body.classList.remove('mute');
+  if (kind !== 'm4') { body.textContent = text; body.style.whiteSpace = kind === 'mr' ? 'pre-line' : ''; return; }
+  const labels = ['EN · IT', 'Family · affixes', 'Etymology', 'Memory · AI'];
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean).slice(0, 4);
+  body.replaceChildren(...lines.map((l, i) => h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, labels[i] || ''), h('span', {}, l.replace(/^[^:：]{1,14}[:：]\s*/, '')))));
+}
+async function fillAI(body, kind, lemma, ctx) {
+  body.dataset.loaded = '1';
+  body.classList.add('mute');
+  body.textContent = '…';
+  try {
+    const t = await askAI(kind, lemma, ctx);
+    if (S.view.name === 'study' && S.view.items[S.view.i] !== lemma) return;
+    if (t) showAI(body, kind, t); else { body.classList.remove('mute'); body.textContent = '—'; }
+  } catch (e) {
+    delete body.dataset.loaded;
+    const msg = e?.code === 'rate_limited' ? 'Too many AI calls. Try again shortly.' : e?.code === 'not_granted' ? 'AI not allowed.' : 'AI unavailable.';
+    body.replaceChildren(h('span', { class: 'err small' }, msg + ' '), h('button', { onclick: () => fillAI(body, kind, lemma, ctx) }, 'Retry'));
+  }
+}
+function answer(s) {
+  const v = S.view;
+  const lemma = v.items[v.i];
+  setStatus([lemma], s, `${lemma} → ${s === 'S' ? 'Sure' : 'Studying'}`, { [lemma]: v.ch.words[lemma]?.ex?.[0] });
+  if (s === 'L' && S.words.get(lemma)?.s === 'L') {
+    // already studying: count a review touch without a status change
+  }
+  v.history.push(v.i);
+  v.i++;
+  render();
+  window.scrollTo(0, 0);
+}
+document.addEventListener('keydown', (e) => {
+  if (S.view.name !== 'study' || e.target.closest?.('input,select,textarea')) return;
+  if (e.key === '1' || e.key === 'Enter') answer('L');
+  else if (e.key === '2') answer('S');
+  else if (e.key === 'ArrowLeft' && S.view.history.length) { S.view.i = S.view.history.pop(); render(); }
+  else if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); undoLast(); }
+});
+
+// ---------- settings ----------
+function openSettings() { if (S.view.name !== 'settings') go({ name: 'settings', prev: S.view }); }
+function renderSettings() {
+  const v = S.view, st = settings();
+  $app.append(topBar('Settings', () => { const p = v.prev && v.prev.name !== 'settings' ? v.prev : { name: 'home' }; go(p); }));
+  const sw = (checked, onchange, disabled) => { const cb = h('input', { type: 'checkbox', class: 'sw', disabled: !!disabled, onchange: () => onchange(cb.checked) }); cb.checked = !!checked; return cb; };
+  const row = (label, ctl, sub) => h(ctl?.tagName === 'INPUT' ? 'label' : 'div', { class: 'setrow' }, h('span', {}, label, sub ? h('span', { class: 'small mute' }, ' ' + sub) : null), ctl);
+  const stepper = (key, step, min, max, fmt) => {
+    const val = h('b', { class: 'stv' }, fmt ? fmt(st[key]) : String(st[key]));
+    const set = (d) => { const x = Math.min(max, Math.max(min, Math.round(((settings()[key] || 0) + d) * 100) / 100)); saveSettings({ [key]: x }); val.textContent = fmt ? fmt(x) : String(x); };
+    return h('span', { class: 'stepper' }, h('button', { 'aria-label': 'Less', onclick: (e) => { e.preventDefault(); set(-step); } }, '−'), val, h('button', { 'aria-label': 'More', onclick: (e) => { e.preventDefault(); set(step); } }, '+'));
+  };
+  const sec = (title, ...rows) => h('section', { class: 'setsec' }, h('div', { class: 'lbl' }, title), ...rows);
+  // languages
+  const langs = { ...DEFAULT_SETTINGS.langs, ...(st.langs || {}) };
+  const langRows = Object.keys(LANGS).map((k) => row(LANGS[k].native, sw(langs[k], (on) => {
+    const cur = { ...DEFAULT_SETTINGS.langs, ...(settings().langs || {}), [k]: on };
+    if (!Object.values(cur).some(Boolean)) { render(); return; }
+    saveSettings({ langs: cur });
+    if (!on && k === LANG) setLang(enabledLangs()[0]);
+    render();
+  })));
+  // dictionaries per language (drag to reorder)
+  const dictSection = (l) => {
+    const dictBox = h('div', { class: 'dlist' });
+    const DL = l === 'fr' ? DICT_LINKS : DICTS[l];
+    const drawDicts = () => {
+      const { seq: seq0, on: on0 } = dictCfg(l);
+      const seq = [...seq0];
+      for (const [k] of DL) if (!seq.includes(k)) seq.push(k);
+      const on = new Set(on0);
+      dictBox.replaceChildren(...seq.map((k) => {
+        const name = DL.find(([x]) => x === k)?.[1] || k;
+        const handle = h('span', { class: 'grip', 'aria-label': 'Drag to reorder', role: 'button' }, '⋮⋮');
+        const r = h('div', { class: 'drow', 'data-k': k }, handle, h('span', { class: 'dname' }, name), h('span', { class: 'small mute dkind' }, k === 'wikt' ? 'Built in' : 'Link'),
+          sw(on.has(k), (x) => { const cur = new Set(dictCfg(l).on); x ? cur.add(k) : cur.delete(k); saveDictCfg(l, seq, seq.filter((y) => cur.has(y))); }));
+        handle.addEventListener('pointerdown', (e) => startDrag(e, r));
+        return r;
+      }));
+    };
+    const startDrag = (e, r) => {
+      e.preventDefault();
+      const rows = [...dictBox.children];
+      const y0 = e.clientY;
+      r.classList.add('drag');
+      try { r.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      const move = (ev) => { r.style.transform = `translateY(${ev.clientY - y0}px)`; };
+      const up = () => {
+        r.removeEventListener('pointermove', move); r.removeEventListener('pointerup', up); r.removeEventListener('pointercancel', up);
+        const mid = r.getBoundingClientRect().top + r.offsetHeight / 2;
+        r.style.transform = ''; r.classList.remove('drag');
+        const others = rows.filter((o) => o !== r);
+        let idx = others.findIndex((o) => { const b = o.getBoundingClientRect(); return mid < b.top + b.height / 2; });
+        if (idx < 0) idx = others.length;
+        const seq = others.map((o) => o.dataset.k); seq.splice(idx, 0, r.dataset.k);
+        saveDictCfg(l, seq, seq.filter((k) => dictCfg(l).on.includes(k)));
+        drawDicts();
+      };
+      r.addEventListener('pointermove', move); r.addEventListener('pointerup', up); r.addEventListener('pointercancel', up);
+    };
+    drawDicts();
+    return sec('Dictionaries · ' + LANGS[l].native, dictBox);
+  };
+  loadVoices();
+  // data
+  const exportData = () => ({ app: 'VocabApp', version: 2, exported: new Date().toISOString(), words: Object.fromEntries(S.wordsBy.fr), wordsBy: Object.fromEntries(Object.entries(S.wordsBy).map(([l, m]) => [l, Object.fromEntries(m)])), books: Object.fromEntries(S.books), notes: Object.fromEntries(S.notes || new Map()), profile: S.profile });
+  const expBtn = h('button', { onclick: async () => {
+    const txt = JSON.stringify(exportData());
+    let copied = false;
+    try { await Promise.race([navigator.clipboard.writeText(txt), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1200))]); copied = true; } catch (e) { /* fall back to the text box */ }
+    const ta = h('textarea', { class: 'search', rows: 8, readonly: true, style: 'width:100%;font:12px/1.4 ui-monospace,monospace' }); ta.value = txt;
+    const m = modal([h('h2', {}, copied ? 'Copied' : 'Export'), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' },
+      h('a', { class: 'btnlink', href: URL.createObjectURL(new Blob([txt], { type: 'application/json' })), download: `vocabapp-${today()}.json` }, 'Save file'),
+      h('button', { class: 'primary', onclick: () => m.remove() }, 'Done'))]);
+    setTimeout(() => ta.select(), 50);
+  } }, 'Export');
+  const impBtn = h('button', { onclick: () => {
+    const ta = h('textarea', { class: 'search', rows: 8, style: 'width:100%;font:12px/1.4 ui-monospace,monospace', placeholder: '{ "app": "VocabApp", … }' });
+    const fi = h('input', { type: 'file', accept: '.json,application/json', onchange: async () => { const f = fi.files[0]; if (f) ta.value = await f.text(); } });
+    const msg = h('p', { class: 'err small' });
+    const m = modal([h('h2', {}, 'Import'), fi, ta, msg, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' },
+      h('button', { onclick: () => m.remove() }, 'Cancel'),
+      h('button', { class: 'primary', onclick: () => {
+        let d; try { d = JSON.parse(ta.value); } catch (e) { msg.textContent = 'Invalid JSON'; return; }
+        if (!d || d.app !== 'VocabApp' || typeof d.words !== 'object') { msg.textContent = 'Not a VocabApp backup'; return; }
+        let total = 0;
+        const byLang = d.wordsBy && typeof d.wordsBy === 'object' ? d.wordsBy : { fr: d.words };
+        const keepL = LANG;
+        for (const [l, ws] of Object.entries(byLang)) {
+          if (!S.wordsBy[l] || !ws) continue;
+          LANG = l;
+          const list = [];
+          for (const [lemma, e] of Object.entries(ws)) { if (!e || !e.s) continue; const cur = S.words.get(lemma); if (!cur || (e.u || 0) > (cur.u || 0)) list.push({ lemma, next: e }); }
+          if (list.length) applyWords(list, `Import ${list.length} words`);
+          total += list.length;
+        }
+        LANG = keepL;
+        const list = { length: total };
+        if (d.profile?.settings) saveSettings(d.profile.settings);
+        for (const [bid, items] of Object.entries(d.notes || {})) if (S.books.has(bid) && Array.isArray(items)) { const have = new Set(notesOf(bid).map((n) => n.id)); saveNotes(bid, notesOf(bid).concat(items.filter((n) => !have.has(n.id)))); }
+        m.remove(); toast(`${list.length} words imported`); render();
+      } }, 'Import'))]);
+  } }, 'Import');
+  // ---- standalone build: account / sync, API key, full backup ----
+  const VA = window.VA || null;
+  const accountSec = (() => {
+    if (!VA) return null;
+    const sy = VA.sync;
+    if (!sy.configured()) return sec('Account', row('Cloud sync', h('span', { class: 'small mute' }, 'Not set up')));
+    if (!sy.signedIn()) {
+      const em = h('input', { type: 'email', class: 'search', placeholder: 'Email', autocomplete: 'username', style: 'max-width:260px' });
+      const pw = h('input', { type: 'password', class: 'search', placeholder: 'Password', autocomplete: 'current-password', style: 'max-width:260px' });
+      const msg = h('span', { class: 'small err' });
+      const btn = h('button', { class: 'primary', onclick: async () => {
+        btn.disabled = true; msg.textContent = '';
+        try { await sy.signIn(em.value.trim(), pw.value); render(); } catch (e) { msg.textContent = e.message || String(e); btn.disabled = false; }
+      } }, 'Sign in');
+      return sec('Account', h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, em, pw, btn), msg);
+    }
+    const stEl = h('span', { class: 'small mute' });
+    const showSt = (x) => { if (!stEl.isConnected && x) return; const t = x || sy.status(); stEl.textContent = t.state === 'ok' ? `Synced ${new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : t.state === 'syncing' ? 'Syncing…' : t.state === 'error' ? 'Error: ' + t.error : t.state === 'offline' ? 'Offline' : t.state; };
+    showSt(); sy.onStatus(showSt);
+    return sec('Account',
+      row(sy.email(), stEl),
+      h('div', { class: 'setrow' }, h('span', {}, 'Cloud sync'), h('span', { style: 'display:flex;gap:8px' },
+        h('button', { onclick: () => sy.run() }, 'Sync now'),
+        h('button', { onclick: async () => { await sy.signOut(); render(); } }, 'Sign out'))));
+  })();
+  const keyRow = (() => {
+    if (!VA) return null;
+    const has = !!VA.key.get();
+    const inp = h('input', { type: 'password', class: 'search', placeholder: has ? '•••••••• saved' : 'sk-ant-…', autocomplete: 'off', style: 'max-width:240px' });
+    const save = h('button', { onclick: () => { VA.key.set(inp.value); toast(inp.value ? 'Key saved on this device' : 'Key removed'); render(); } }, inp.value ? 'Save' : 'Save');
+    return h('div', { class: 'setrow', style: 'flex-wrap:wrap;gap:8px' }, h('span', {}, 'API key'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, inp, save, has ? h('button', { onclick: () => { VA.key.set(''); render(); } }, 'Remove') : null));
+  })();
+  const modelRow = VA ? row('Model', (() => { const s2 = h('select', { onchange: () => VA.model.set(s2.value) }, [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']].map(([val, t]) => { const o = h('option', { value: val }, t); if (VA.model.get() === val) o.selected = true; return o; })); return s2; })()) : null;
+  const fullRow = VA ? h('div', { class: 'setrow' }, h('span', {}, 'Full backup'), h('span', { style: 'display:flex;gap:8px' },
+    h('button', { onclick: async () => {
+      toast('Preparing…');
+      const data = await VA.exportAll();
+      const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })), download: `vocabapp-full-${today()}.json` });
+      document.body.append(a); a.click(); a.remove();
+    } }, 'Save file'),
+    (() => { const fi = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none', onchange: async () => {
+      const f = fi.files[0]; fi.value = ''; if (!f) return;
+      try { const r = await VA.importAll(JSON.parse(await f.text())); toast(`Restored ${r.docs} items, ${r.files} files`); setTimeout(() => location.reload(), 900); } catch (e) { toast('Restore failed: ' + (e.message || e)); }
+    } }); return h('span', {}, fi, h('button', { onclick: () => fi.click() }, 'Restore')); })())) : null;
+  const wrap = h('div', { class: 'wrap setpage' },
+    h('h1', {}, 'Settings'),
+    accountSec,
+    sec('Languages', ...langRows),
+    sec('Appearance',
+      row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })())),
+    sec('Learning',
+      row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
+      row('Word lists include', stepper('minCount', 1, 1, 10, (x) => `≥ ${x}×`))),
+    sec('Audio',
+      row('Auto-play word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
+      row('Auto-play example', sw(st.autoSpeakEx, (x) => saveSettings({ autoSpeakEx: x }))),
+      row('Voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); render(); } }, [...(S.tts ? CLAUDE_VOICES : []), ['device', 'Device voice']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice || (S.tts ? '' : 'device')) === val) o.selected = true; return o; })); return s2; })()),
+      row('Speed', stepper('ttsRate', 0.05, 0.7, 1.5, (x) => `${Math.round((x || 0.95) * 100)}%`)),
+      (st.ttsVoice === 'device' || !S.tts) && voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
+      (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })()),
+    sec('AI',
+      keyRow, modelRow,
+      row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
+      row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })())),
+    ...enabledLangs().map(dictSection),
+    sec('Dictionaries', row('EN · ZH', sw(st.enzh !== false, (x) => saveSettings({ enzh: x })))),
+    sec('Data', fullRow, h('div', { class: 'setrow' }, h('span', {}, 'Words only'), h('span', { style: 'display:flex;gap:8px' }, expBtn, impBtn))));
+  $app.append(wrap);
+}
+
+// ---------- boot ----------
+(async () => {
+  try { await initDb(); } catch (e) { console.error(e); S.dbError = 'Connection failed: ' + (e.message || e); }
+  applyTheme();
+  const cl = settings().cur;
+  if (cl && cl !== LANG && enabledLangs().includes(cl)) setLang(cl, true);
+  S.ready = true;
+  window.__vaReady = true;
+  window.__va = { go, S, setLang , setTouch: (x) => { TOUCH_DEV = x; } };
+  render();
+  loadLexicon().catch((e) => console.warn(e));
+})();
+
+// ---------- review ----------
+function dueList() {
+  const now = Date.now();
+  return [...S.words.entries()].filter(([, e]) => e.s === 'L' && (e.due || 0) <= now).sort((a, b) => (a[1].due || 0) - (b[1].due || 0)).map(([l]) => l)
+    .slice(0, Math.max(0, settings().revPerDay - reviewedToday()));
+}
+const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return +d; };
+function newToday() { return new Set((S.events || []).filter((e) => e[2] === 'N' && e[3] === 'L').map((e) => e[1])).size; }
+function reviewedToday() { const t0 = dayStart(); let n = 0; for (const e of S.words.values()) if (e.r && (e.u || 0) >= t0) n++; return n; }
+function startReview() {
+  const items = dueList();
+  if (!items.length) return toast('Nothing due');
+  go({ name: 'review', items, i: 0, shown: false, history: [], done: 0 });
+}
+function reviewAfterUndo(u) {
+  const v = S.view;
+  if (v.history.length && u.changes.some((c) => c.lemma === v.items[v.history[v.history.length - 1]])) { v.i = v.history.pop(); v.shown = false; }
+  render();
+}
+function rate(r) {
+  const v = S.view, lemma = v.items[v.i], prev = S.words.get(lemma);
+  if (!prev) return;
+  const now = Date.now(), iv0 = prev.iv || 1;
+  let iv, due;
+  if (r === 'forgot') { iv = 1; due = now + 10 * 60000; v.items.push(lemma); }
+  else if (r === 'unsure') { iv = Math.max(1, Math.round(iv0 * 1.3)); due = now + iv * 86400000; }
+  else { iv = Math.max(3, Math.round(iv0 * 2.5)); due = now + iv * 86400000; }
+  applyWords([{ lemma, next: { ...prev, iv, due, u: now, r, n: (prev.n || 0) + 1, lapses: (prev.lapses || 0) + (r === 'forgot' ? 1 : 0) } }], `${lemma}: ${r}`);
+  nextReview();
+}
+function reviewSure() {
+  const v = S.view, lemma = v.items[v.i];
+  setStatus([lemma], 'S', `${lemma} → Sure`);
+  v.items = v.items.filter((x, k) => k <= v.i || x !== lemma);
+  nextReview();
+}
+function nextReview() { const v = S.view; v.history.push(v.i); v.i++; v.shown = false; v.done++; render(); window.scrollTo(0, 0); }
+function renderReview() {
+  const v = S.view;
+  const back = () => go({ name: 'home' });
+  const prevBtn = h('button', { class: 'ghost icon', disabled: !v.history.length, 'aria-label': 'Previous word', onclick: () => { v.i = v.history.pop(); v.shown = false; render(); } }, '↩');
+  const total = v.items.length;
+  const rtb = topBar('Review', back, h('span', { style: 'display:flex;gap:10px;align-items:center' }, v.i < total ? h('span', { class: 'small mute topcnt' }, `${v.i + 1} / ${total}`) : null, prevBtn), true);
+  rtb.classList.add('withprog');
+  rtb.append(h('div', { class: 'topprog', 'aria-hidden': 'true' }, h('i', { style: `width:${total ? (100 * Math.min(v.i, total)) / total : 0}%` })));
+  $app.append(rtb);
+  const wrap = h('div', { class: 'wrap rv' });
+  $app.append(wrap);
+  if (v.i >= total) {
+    stopTick(); flushTime();
+    wrap.append(h('div', { class: 'center' }, h('div', { style: 'font:700 40px/1 var(--hd);letter-spacing:-.02em' }, 'Done'), h('p', { class: 'mute' }, `${v.done} reviewed`),
+      h('button', { class: 'primary', onclick: back }, 'Home')));
+    return;
+  }
+  const lemma = v.items[v.i], e = S.words.get(lemma) || {}, lx = S.lex?.[lemma] || {};
+  wrap.append(h('div', { class: 'small mute', style: 'margin-bottom:10px' }, `${v.i + 1} / ${total}`));
+  const head = h('div', { class: 'rvhead' },
+    h('div', {},
+      h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv lv${e.lv[0]}` }, e.lv) : null),
+      h('div', { class: 'word' }, lemma),
+      h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()))),
+    h('button', { class: 'suresm', onclick: reviewSure }, 'SURE'));
+  const card = h('div', { class: 'panel rvcard' }, head);
+  wrap.append(card);
+  if (!v.shown) {
+    wrap.append(h('div', { class: 'actions one dock' }, h('button', { class: 'primary', onclick: () => { v.shown = true; render(); } }, 'SHOW')));
+  } else {
+    card.append(exampleBlock(lemma, { pos: lx.p?.[0], level: e.lv }, 2));
+    const def = h('div', { class: 'frdef' }, '…');
+    card.append(def);
+    getWikt(lemma).then((r) => {
+      if (r?.d?.length) def.replaceChildren(...r.d.slice(0, 2).map(([pos, gl]) => h('div', { class: 'sense' }, h('div', { class: 'pos' }, pos), h('ol', {}, gl.slice(0, 3).map((g) => h('li', {}, g))))));
+      else { def.replaceChildren(); aiSlot(def, 'fr', lemma, { pos: lx.p?.[0], level: e.lv }, 'Generate'); }
+      const tr = [r?.en?.length ? 'EN ' + r.en.slice(0, 2).join(', ') : '', r?.it?.length ? 'IT ' + r.it.slice(0, 2).join(', ') : ''].filter(Boolean).join('   ');
+      if (tr) def.append(h('p', { class: 'small mute' }, tr));
+    });
+    wrap.append(h('div', { class: 'actions three dock' },
+      h('button', { onclick: () => rate('forgot') }, 'Forgot'),
+      h('button', { onclick: () => rate('unsure') }, 'Unsure'),
+      h('button', { class: 'primary', onclick: () => rate('good') }, 'Got it')));
+  }
+  if (settings().autoSpeak && !v.shown) setTimeout(() => speak(lemma), 150);
+}
+document.addEventListener('keydown', (ev) => {
+  if (S.view.name !== 'review' || ev.target.closest?.('input,select,textarea')) return;
+  const v = S.view;
+  if (v.i >= v.items.length) return;
+  if (!v.shown && (ev.key === ' ' || ev.key === 'Enter')) { ev.preventDefault(); v.shown = true; render(); }
+  else if (v.shown && ev.key === '1') rate('forgot');
+  else if (v.shown && ev.key === '2') rate('unsure');
+  else if (v.shown && (ev.key === '3' || ev.key === 'Enter')) rate('good');
+  else if (ev.key === 's') reviewSure();
+  else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'z') { ev.preventDefault(); undoLast(); }
+});
+
+// ---------- word list (global, or one chapter + level) ----------
+async function renderWords() {
+  const v = S.view;
+  const f = v.filter;
+  const b = f ? S.books.get(f.bookId) : null;
+  const back = () => (f ? go({ name: 'book', id: f.bookId }) : go({ name: 'home' }));
+  const title = f && b ? `${b.chapters[f.chIdx].t}` : 'Words';
+  $app.append(topBar(title, back, null, true));
+  const wrap = h('div', { class: 'wrap fixed wpage' });
+  $app.append(wrap);
+  fitFixed(wrap);
+  let rows; // [{lemma, lv, c, isNew}]
+  if (f && b) {
+    const tabs = h('div', { class: 'tabs' }, GROUPS.map((G) => h('button', { class: 'tab' + (G.key === f.gKey ? ' on' : ''), onclick: () => go({ ...v, filter: { ...f, gKey: G.key } }) }, G.label)));
+    wrap.append(tabs);
+    const ch = await getChapter(b.chapters[f.chIdx].asset);
+    if (S.view !== v) return;
+    const minC = settings().minCount;
+    rows = Object.entries(ch.words).filter(([, e]) => e.g === f.gKey && e.c >= minC).sort((x, y) => y[1].c - x[1].c)
+      .map(([l, e]) => ({ lemma: l, lv: e.lv, c: e.c, isNew: !S.words.has(l) }));
+  } else {
+    rows = [...S.words.entries()].filter(([, e]) => e.s === 'L' || e.s === 'S').sort((x, y) => (y[1].u || 0) - (x[1].u || 0)).map(([l, e]) => ({ lemma: l, lv: e.lv, isNew: false }));
+  }
+  const q = h('input', { type: 'search', class: 'search', placeholder: 'Search', value: v.q || '', oninput: () => { v.q = q.value; draw(); } });
+  const startBtn = f ? h('button', { class: 'primary', onclick: () => startStudy(f.bookId, f.chIdx, f.gKey) }, 'Start learning') : null;
+  wrap.append(h('div', { class: 'wltools' }, q, startBtn));
+  const colL = h('div', { class: 'wcol' }), colS = h('div', { class: 'wcol' });
+  wrap.append(h('div', { class: 'wlist' }, colL, colS));
+  // each column scrolls on its own; remember where it was so Back from a word returns to the same spot
+  v.scr = v.scr || {};
+  colL.addEventListener('scroll', () => { v.scr.L = colL.scrollTop; }, { passive: true });
+  colS.addEventListener('scroll', () => { v.scr.S = colS.scrollTop; }, { passive: true });
+  const onWin = () => { if (S.view === v) v.scr.win = window.scrollY; else removeEventListener('scroll', onWin); };
+  addEventListener('scroll', onWin, { passive: true });
+  // statuses are frozen for placement until the view is rebuilt (no live re-sorting)
+  const placed = v.keepPlaced && v.placed ? v.placed : new Map(rows.map((r) => [r.lemma, S.words.get(r.lemma)?.s === 'S' ? 'S' : 'L']));
+  for (const r of rows) if (!placed.has(r.lemma)) placed.set(r.lemma, S.words.get(r.lemma)?.s === 'S' ? 'S' : 'L');
+  v.placed = placed; v.keepPlaced = false;
+  v.rowEls = new Map();
+  const rowEl = (r) => {
+    const st = () => S.words.get(r.lemma)?.s;
+    const dot = h('button', { class: 'dot2', 'aria-label': 'Toggle Sure', onclick: () => {
+      const cur = st();
+      setStatus([r.lemma], cur === 'S' ? 'L' : 'S', `${r.lemma} → ${cur === 'S' ? 'Studying' : 'Sure'}`);
+      paint(); refreshUndo();
+    } });
+    const tag = h('span', { class: 'pill' }, 'NEW');
+    const el = h('div', { class: 'wrow' }, dot, h('button', { class: 'ww', lang: LANG, onclick: () => go({ name: 'word', lemma: r.lemma, prev: v }) }, r.lemma), r.lv ? h('span', { class: `pill lv lv${r.lv[0]}` }, r.lv) : null, tag,
+      r.c ? h('span', { class: 'small mute' }, `${r.c}×`) : null, h('button', { class: 'spk', 'aria-label': 'Play word', onclick: () => speak(r.lemma) }, waveIcon()));
+    const paint = () => { const s2 = st(); dot.classList.toggle('on', s2 === 'S'); tag.hidden = !!s2; };
+    paint();
+    v.rowEls.set(r.lemma, paint);
+    return el;
+  };
+  const LIMIT = 400;
+  const draw = () => {
+    const needle = (v.q || '').trim().toLowerCase();
+    const vis = rows.filter((r) => !needle || deacc(r.lemma).includes(deacc(needle)));
+    const L = vis.filter((r) => placed.get(r.lemma) !== 'S'), Sx = vis.filter((r) => placed.get(r.lemma) === 'S');
+    const allBtn = (arr, colKey) => {
+      const allOn = arr.length && arr.every((r) => S.words.get(r.lemma)?.s === 'S');
+      return h('button', { class: 'dot2 all' + (allOn ? ' on' : ''), 'aria-label': 'Select all', title: 'Select all', disabled: !arr.length, onclick: () => {
+        const target = allOn ? 'L' : 'S';
+        const lem = arr.slice(0, LIMIT).map((r) => r.lemma).filter((l) => (S.words.get(l)?.s || 'N') !== target);
+        if (lem.length) setStatus(lem, target, `${lem.length} words → ${target === 'S' ? 'Sure' : 'Studying'}`);
+        for (const l of lem) v.rowEls.get(l)?.();
+        refreshUndo(); draw();
+      } });
+    };
+    const fill = (col, name, arr) => col.replaceChildren(...[h('div', { class: 'lbl whead' }, allBtn(arr), h('span', {}, name), h('b', {}, String(arr.length))), ...arr.slice(0, LIMIT).map(rowEl), arr.length > LIMIT ? h('p', { class: 'small mute' }, `+${arr.length - LIMIT}`) : null].filter(Boolean));
+    fill(colL, 'Studying', L); fill(colS, 'Known', Sx);
+  };
+  draw();
+  const restore = () => { if (v.scr.L) colL.scrollTop = v.scr.L; if (v.scr.S) colS.scrollTop = v.scr.S; if (v.scr.win) window.scrollTo(0, v.scr.win); };
+  restore(); requestAnimationFrame(restore);
+}
+function renderWordPage() {
+  const v = S.view, lemma = v.lemma;
+  const back = () => { const p = v.prev || { name: 'home' }; p.keepPlaced = true; go(p); };
+  $app.append(topBar(lemma, back, null, true));
+  const lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
+  const lv = lx.lv || S.words.get(lemma)?.lv;
+  const ctx = { pos: lx.p?.[0], level: lv };
+  const head = h('div', { class: 'panel head' },
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW')),
+    h('div', { class: 'word', lang: LANG }, lemma),
+    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())));
+  const set = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`); refreshUndo(); render(); };
+  const wrap = h('div', { class: 'wrap fixed', style: 'padding-top:16px' },
+    h('div', { class: 'study' },
+      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, h('div', { class: 'panel' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx))),
+      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, h('div', { class: 'panel' }, dictBlock(lemma, lx, ctx)), conjBlock(lemma), h('div', { class: 'panel' }, infoBlock(lemma, lx, ctx)))),
+    h('div', { class: 'actions dock split' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => set('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => set('L') }, 'STUDY')));
+  $app.append(wrap);
+  fitFixed(wrap);
+  setTimeout(() => autoPlay(lemma), 150);
+}
+function wordsAfterUndo(u) {
+  const v = S.view;
+  for (const c of u.changes) v.rowEls?.get(c.lemma)?.();
+  refreshUndo();
+}
+function refreshUndo() { const ub = document.querySelector('button[aria-label="Undo"]'); if (ub) ub.disabled = !S.undo.length; }
+
+// ---------- names overrides ----------
+function bookOfAsset(assetId) { for (const [id, b] of S.books) if ((b.chapters || []).some((c) => c.asset === assetId)) return [id, b]; return [null, null]; }
+function chapterView(ch, b) {
+  // apply the book's name overrides: notNames come back as words, addNames leave the lists
+  const not = new Set(b?.notNames || []), add = new Set((b?.addNames || []).map((x) => x.toLowerCase()));
+  if (!not.size && !add.size) return ch;
+  const words = { ...ch.words };
+  for (const n of not) {
+    const c = ch.names?.[n]; if (!c) continue;
+    const hit = S.forms ? lookup(n, S.forms) : null;
+    const lemma = hit?.lemma || n.toLowerCase();
+    const lv = hit && S.lex?.[lemma] ? S.lex[lemma].lv : null;
+    const prev = words[lemma];
+    words[lemma] = prev ? { ...prev, c: prev.c + c } : { c, pos: hit?.pos || '?', f: { [n.toLowerCase()]: c }, ex: [], lv, g: lv ? lv[0] : 'X' };
+  }
+  for (const a of add) delete words[a];
+  return { ...ch, words };
+}
+
+// ---------- reader ----------
+const RD = { size: 19, font: 'Literata', bg: 'white', lh: 'normal', turn: 'flip', voice: '', hl: { A: false, B: true, C: true } };
+const rset = () => ({ ...RD, ...(settings().read || {}), hl: { ...RD.hl, ...(settings().read?.hl || {}) } });
+const rbg = () => (isDark() ? 'night' : rset().bg);
+const inkColor = () => (rbg() === 'night' ? '#E6E6E6' : '#1A1A1A');
+function openReader(bookId, ch, sp) { go({ name: 'read', bookId, ch, sp: sp || 0 }); }
+function noteDoc(bookId) { return 'notes-' + bookId; }
+const inkTimers = new Map();
+function saveInk(key, now) {
+  (S.inkDirty = S.inkDirty || new Set()).add(key);
+  clearTimeout(inkTimers.get(key));
+  const run = () => { inkTimers.delete(key); const pend = S.inkPend?.get(key); queueWrite('ink-' + key, { s: (S.ink.get(key) || []).filter((st) => !pend?.has(st)) }, true); setTimeout(() => S.inkDirty.delete(key), 4000); };
+  if (now) run(); else inkTimers.set(key, setTimeout(run, 1500));
+}
+function flushInk() { for (const [key, t] of inkTimers) { clearTimeout(t); inkTimers.delete(key); const pend = S.inkPend?.get(key); queueWrite('ink-' + key, { s: (S.ink.get(key) || []).filter((st) => !pend?.has(st)) }, true); } }
+// handwriting is kept on screen until you leave the chapter; then you choose which pages to keep
+// small picture of one page: the text (cloned) with all handwriting on it
+function inkThumb(key, sp, step) {
+  const pg = document.querySelector('.pages'), fl = document.querySelector('.pages > .flow');
+  const W = pg?.clientWidth || 800, H = pg?.clientHeight || 600, sc = Math.min(260 / W, 180 / H);
+  const box = h('div', { class: 'ithumb', style: `width:${Math.round(W * sc)}px;height:${Math.round(H * sc)}px` });
+  const inner = h('div', { style: `position:absolute;left:0;top:0;width:${W}px;height:${H}px;transform:scale(${sc});transform-origin:0 0` });
+  if (fl && S.view?.name === 'read' && `${S.view.bookId}-${S.view.ch}` === key) {
+    const c = fl.cloneNode(true);
+    c.style.transition = 'none'; c.style.transform = `translateX(${-sp * step}px)`; c.style.opacity = '.55';
+    c.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    inner.append(c);
+  }
+  const cv = h('canvas', { width: W, height: H, style: 'position:absolute;inset:0' });
+  const g = cv.getContext('2d');
+  g.translate(-sp * step, 0); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+  for (const st of S.ink.get(key) || []) {
+    g.lineWidth = Math.max(2, st[0] / 10); g.beginPath(); g.moveTo(st[1], st[2]);
+    for (let i = 3; i < st.length; i += 2) g.lineTo(st[i], st[i + 1]);
+    g.stroke();
+  }
+  inner.append(cv);
+  box.append(inner);
+  return box;
+}
+function pendingInk() { const out = []; for (const [key, set] of S.inkPend || []) if (set.size) out.push(key); return out; }
+function askInk() {
+  return new Promise((resolve) => {
+    const v = S.view, step = v.step || 1;
+    const rows = [];
+    for (const key of pendingInk()) {
+      const by = new Map();
+      for (const st of S.inkPend.get(key)) { const sp = Math.max(0, Math.floor(st[1] / step)); if (!by.has(sp)) by.set(sp, []); by.get(sp).push(st); }
+      for (const [sp, list] of [...by.entries()].sort((a, b) => a[0] - b[0])) {
+        const cb = h('input', { type: 'checkbox' }); cb.checked = true;
+        rows.push({ key, list, cb, sp, label: `Page ${sp + 1}` });
+      }
+    }
+    const finish = (keepAll) => {
+      for (const r of rows) {
+        const keep = keepAll === false ? false : r.cb.checked;
+        if (!keep) { const drop = new Set(r.list); S.ink.set(r.key, (S.ink.get(r.key) || []).filter((st) => !drop.has(st))); }
+      }
+      for (const key of new Set(rows.map((r) => r.key))) { saveInk(key, true); S.inkPend.delete(key); }
+      S.undo = S.undo.filter((u) => !u.ink);
+      m.remove(); resolve();
+    };
+    const m = modal([h('h2', {}, 'Keep handwriting?'),
+      h('div', { class: 'inkthumbs' }, rows.map((r) => h('label', { class: 'inkthumb' }, inkThumb(r.key, r.sp, step), h('span', { class: 'itl' }, r.cb, r.label)))),
+      h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
+        h('button', { onclick: () => finish(false) }, 'Discard all'),
+        h('button', { class: 'primary', onclick: () => finish(true) }, 'Save'))]);
+    m.onclick = null;
+  });
+}
+function notesOf(bookId) { return S.notes.get(bookId) || []; }
+function saveNotes(bookId, items) { S.notes.set(bookId, items); queueWrite(noteDoc(bookId), { items }, true); }
+async function renderReader() {
+  const v = S.view, b = S.books.get(v.bookId);
+  if (!b) return go({ name: 'home' });
+  const c = b.chapters[v.ch];
+  const rs = rset();
+  const aa = h('button', { class: 'ghost', 'aria-label': 'Reading settings', onclick: () => readerSettings(aa) }, 'Aa');
+  const rdBox = h('span', { class: 'rdbox' });
+  const erBtn = iconBtn(ICON_ERASER, 'Eraser (hold)', null, { class: 'ghost icon eraser' });
+  $app.append(topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, erBtn, rdBox, aa), true));
+  const stage = h('div', { class: `reader bg-${rbg()}` });
+  const flow = h('div', { class: 'flow', lang: LANG });
+  const pages = h('div', { class: 'pages' }, flow);
+  const pgLabel = h('span', { class: 'pg' });
+  v.eraser = false; let erLock = false, erDown = 0;
+  const erSet = () => erBtn.classList.toggle('on', v.eraser);
+  erBtn.addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') return; e.preventDefault(); erDown = Date.now(); v.eraser = true; erSet(); });
+  const erUp = (e) => { if (!erDown) return; const tap = Date.now() - erDown < 300; erDown = 0; if (tap) erLock = !erLock; v.eraser = erLock; erSet(); };
+  erBtn.addEventListener('pointerup', erUp); erBtn.addEventListener('pointercancel', erUp);
+  erBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+  const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
+  const ink = h('canvas', { class: 'ink' });
+  pages.append(ink);
+  stage.append(pages, foot);
+  $app.append(stage);
+  flow.append(h('p', { class: 'mute' }, 'Loading…'));
+  const [ch0] = await Promise.all([getChapter(c.asset), loadLexicon()]);
+  if (S.view !== v) return;
+  const ch = chapterView(ch0, b);
+  v.chData = ch;
+  flow.replaceChildren(h('h2', { class: 'rch' }, c.t));
+  const forms = S.forms || {};
+  (ch.paras || []).forEach((para, pi) => {
+    if (pi === 0 && para.trim().toLowerCase() === String(c.t).trim().toLowerCase()) return;
+    const pe = h('p', { 'data-p': pi });
+    let at = 0;
+    for (const tk of wordsOf(para)) {
+      if (tk.start > at) pe.append(h('span', { class: 'g', 'data-o': at }, para.slice(at, tk.start)));
+      const hit = lookup(tk.t, forms);
+      const lemma = hit?.lemma || tk.t.toLowerCase();
+      const isName = /^\p{Lu}/u.test(tk.t) && ch.names?.[tk.t] && !(b.notNames || []).includes(tk.t);
+      const e = ch.words[lemma];
+      const sp = h('span', { class: 'w' + (isName ? ' nm' : ''), 'data-o': tk.start, 'data-l': isName ? '' : lemma, 'data-g': isName ? '' : (e?.g || '') }, tk.t);
+      pe.append(sp);
+      at = tk.start + tk.t.length;
+    }
+    if (at < para.length) pe.append(h('span', { class: 'g', 'data-o': at }, para.slice(at)));
+    flow.append(pe);
+  });
+  applyReadStyle(stage, flow);
+  paintWords(flow);
+  paintNotes(flow, v.bookId, v.ch);
+  // pagination
+  const layout = () => {
+    stage.style.height = Math.max(300, innerHeight - stage.getBoundingClientRect().top - (window.scrollY || 0)) + 'px';
+    const W = pages.clientWidth, gap = 64;
+    const two = W >= 760;
+    flow.style.columnWidth = two ? `${(W - gap) / 2}px` : `${W}px`;
+    flow.style.columnGap = `${gap}px`;
+    flow.style.height = pages.clientHeight + 'px';
+    v.step = W + gap;
+    v.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / v.step));
+    v.sp = Math.min(v.sp || 0, v.nsp - 1);
+    const dpr = window.devicePixelRatio || 1;
+    ink.width = pages.clientWidth * dpr; ink.height = pages.clientHeight * dpr;
+    turn(0);
+  };
+  const turn = (d) => {
+    const nsp = v.nsp || 1;
+    if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) return openReader(v.bookId, v.ch + 1, 0); return; }
+    if (d < 0 && v.sp <= 0) { if (v.ch > 0) { const nb = { ...v }; return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
+    const old = v.sp;
+    v.sp += d;
+    if (d && turnMode() !== 'slide' && !v.noFlip) flipPage(pages, flow, old, v.sp, v.step, d);
+    else flow.style.transition = v.noFlip ? 'none' : '';
+    flow.style.transform = `translateX(${-v.sp * v.step}px)`;
+    redrawInk();
+    pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
+    clearTimeout(v.posT);
+    v.posT = setTimeout(() => { b.pos = { ch: v.ch, sp: v.sp }; queueWrite(v.bookId, { pos: b.pos }); }, 800);
+    if (v.sp >= nsp - 1) { if (!c.done) { c.done = true; queueWrite(v.bookId, { chapters: b.chapters }); } }
+  };
+  v.turn = turn; v.relayout = layout;
+  readAloudControl(rdBox, v, pages, flow);
+  // Apple Pencil handwriting: pen strokes only, stored in flow coordinates per chapter
+  const inkKey = `${v.bookId}-${v.ch}`;
+  const redrawInk = () => {
+    const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, ink.width, ink.height);
+    g.setTransform(dpr, 0, 0, dpr, -(v.sp || 0) * (v.step || 0) * dpr, 0);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    g.strokeStyle = inkColor();
+    for (const st of S.ink.get(inkKey) || []) {
+      g.lineWidth = st[0] / 10; g.beginPath(); g.moveTo(st[1], st[2]);
+      for (let i = 3; i < st.length; i += 2) g.lineTo(st[i], st[i + 1]);
+      if (st.length === 3) g.lineTo(st[1] + 0.1, st[2]);
+      g.stroke();
+    }
+  };
+  v.redrawInk = redrawInk;
+  let cur = null, erasing = null;
+  // the Pencil must never start a text selection
+  const stylus = (e) => [...(e.touches || [])].some((t) => t.touchType === 'stylus');
+  pages.addEventListener('touchstart', (e) => { if (stylus(e)) { e.preventDefault(); stage.classList.add('pen'); } }, { passive: false });
+  pages.addEventListener('touchmove', (e) => { if (stylus(e)) e.preventDefault(); }, { passive: false });
+  const eraseAt = (e) => {
+    const r = pages.getBoundingClientRect();
+    const x = e.clientX - r.left + v.sp * v.step, y = e.clientY - r.top, R = 14;
+    const all = S.ink.get(inkKey) || [];
+    const hit = all.filter((st) => { for (let i = 1; i < st.length; i += 2) if (Math.abs(st[i] - x) < R && Math.abs(st[i + 1] - y) < R) return true; return false; });
+    if (!hit.length) return;
+    const gone = new Set(hit);
+    S.ink.set(inkKey, all.filter((st) => !gone.has(st)));
+    const pend = S.inkPend?.get(inkKey);
+    let saved = false;
+    for (const st of hit) { if (pend?.has(st)) pend.delete(st); else saved = true; erasing.push(st); }
+    if (saved) erasing.saved = true;
+    redrawInk();
+  };
+  pages.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'pen') return;
+    e.preventDefault(); getSelection()?.removeAllRanges(); stage.classList.add('pen');
+    if (v.eraser) { erasing = []; eraseAt(e); return; }
+    try { pages.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or lost pointer */ }
+    const r = pages.getBoundingClientRect();
+    cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), Math.round(e.clientX - r.left + v.sp * v.step), Math.round(e.clientY - r.top)];
+  });
+  pages.addEventListener('pointermove', (e) => {
+    if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
+    if (!cur || e.pointerType !== 'pen') return;
+    e.preventDefault();
+    const r = pages.getBoundingClientRect();
+    const x = Math.round(e.clientX - r.left + v.sp * v.step), y = Math.round(e.clientY - r.top);
+    const lx = cur[cur.length - 2], ly = cur[cur.length - 1];
+    if (Math.abs(x - lx) + Math.abs(y - ly) < 2) return;
+    cur.push(x, y);
+    const g = ink.getContext('2d');
+    g.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+    g.beginPath(); g.moveTo(lx - v.sp * v.step, ly); g.lineTo(x - v.sp * v.step, y);
+    g.lineWidth = cur[0] / 10; g.lineCap = 'round'; g.strokeStyle = inkColor(); g.stroke();
+  });
+  const endStroke = (e) => {
+    if (erasing && e.pointerType === 'pen') {
+      const er = erasing; erasing = null;
+      if (er.length) { S.undo.push({ ink: inkKey, erased: er, changes: [], label: 'Erase' }); if (er.saved) saveInk(inkKey, true); refreshUndo(); }
+      return;
+    }
+    if (!cur || e.pointerType !== 'pen') return;
+    const st = cur; cur = null;
+    S.ink.set(inkKey, (S.ink.get(inkKey) || []).concat([st]));
+    S.undo.push({ ink: inkKey, changes: [], label: 'Ink' });
+    (S.inkPend = S.inkPend || new Map()).set(inkKey, (S.inkPend.get(inkKey) || new Set()).add(st));
+    redrawInk(); refreshUndo();
+  };
+  pages.addEventListener('pointerup', endStroke);
+  pages.addEventListener('pointercancel', endStroke);
+  v.lastPen = 0;
+  pages.addEventListener('pointerdown', (e) => { if (e.pointerType === 'pen') v.lastPen = Date.now(); }, true);
+  requestAnimationFrame(layout);
+  const ro = new ResizeObserver(() => layout()); ro.observe(pages); v.ro = ro;
+  // finger-only page turns (swipe); a pen never turns pages
+  let sx = null, sy = 0, st = 0, curl = null, curlD = 0, curlAt = null, lastX = 0, lastT = 0, vel = 0, curlEnd = 0;
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.target.closest?.('button,input,select,.rpop')) return;
+    if (e.pointerType === 'touch' || e.pointerType === 'mouse') stage.classList.remove('pen');
+    if (e.pointerType === 'touch') { sx = e.clientX; sy = e.clientY; st = Date.now(); }
+    curlD = 0; curlAt = null;
+    if ((e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0)) && turnMode() !== 'slide' && !v.eraser) {
+      const r = stage.getBoundingClientRect(), x = e.clientX - r.left, zone = Math.min(170, r.width * 0.18);
+      const two = pages.clientWidth >= 760;
+      if (x > r.width - zone && v.sp < (v.nsp || 1) - 1) curlD = 1;
+      else if (two && x < zone && v.sp > 0) curlD = -1;
+      if (curlD) curlAt = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    }
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (curl) { e.preventDefault(); const r = pages.getBoundingClientRect(), t = performance.now(); vel = (e.clientX - lastX) / Math.max(1, t - lastT); lastX = e.clientX; lastT = t; curl.move(e.clientX - r.left, e.clientY - r.top); return; }
+    if (!curlAt || e.pointerId !== curlAt.id) return;
+    const dx = e.clientX - curlAt.x;
+    if (Math.abs(dx) < 10 || (curlD > 0 ? dx > 0 : dx < 0) || hasSel()) return;
+    const r = pages.getBoundingClientRect();
+    try { stage.setPointerCapture(e.pointerId); } catch (er) { /* ignore */ }
+    try { getSelection().removeAllRanges(); } catch (er) { /* ignore */ }
+    stage.classList.add('curling');
+    curl = pageCurl(pages, flow, v, curlD, curlAt.x - r.left, curlAt.y - r.top);
+    lastX = e.clientX; lastT = performance.now(); vel = 0;
+    curl.move(e.clientX - r.left, e.clientY - r.top);
+  });
+  const curlStop = (e, cancel) => {
+    curlAt = null;
+    if (!curl) return false;
+    const c = curl; curl = null; sx = null; curlEnd = Date.now();
+    stage.classList.remove('curling');
+    if (cancel) c.cancel(); else c.release(performance.now() - lastT > 120 ? 0 : vel);
+    return true;
+  };
+  stage.addEventListener('pointercancel', (e) => curlStop(e, true));
+  stage.addEventListener('pointerup', (e) => {
+    if (curlStop(e)) return;
+    if (sx == null || e.pointerType !== 'touch') return;
+    const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st < 800 && !hasSel()) turn(dx < 0 ? 1 : -1);
+  });
+  pages.addEventListener('click', (e) => {
+    if (hasSel() || Date.now() - (v.lastPen || 0) < 600 || Date.now() - curlEnd < 400) return;
+    const w = e.target.closest('.w');
+    const ns = e.target.closest('[data-n]');
+    if (ns) return notePopover(ns, true);
+    if (w && w.dataset.l) return openLookup(w.dataset.l, w);
+    const r = pages.getBoundingClientRect(), x = e.clientX - r.left;
+    if (x < r.width * 0.12) turn(-1); else if (x > r.width * 0.88) turn(1);
+  });
+  document.onkeydown = (ev) => {
+    if (S.view !== v || ev.target.closest?.('input,textarea,select') || document.querySelector('.modal')) return;
+    if (['ArrowRight', 'PageDown', ' '].includes(ev.key)) { ev.preventDefault(); turn(1); }
+    else if (['ArrowLeft', 'PageUp'].includes(ev.key)) { ev.preventDefault(); turn(-1); }
+  };
+  // notes: hover (mouse) or tap shows the note, editable
+  flow.addEventListener('mouseover', (ev) => { const sp = ev.target.closest?.('[data-n]'); if (sp && !hasSel()) notePopover(sp, false); });
+  // long-press selection -> popover
+  document.onselectionchange = () => { if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
+}
+// book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back
+let flipCleanup = null;
+// computers slide; touch devices can turn pages like paper
+let TOUCH_DEV = (() => { try { return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
+const turnMode = () => (TOUCH_DEV ? rset().turn : 'slide');
+// the paper is the whole reader stage, so margins turn with the text
+function paperFrame(pages) {
+  const stage = pages.parentElement;
+  return { stage, ox: pages.offsetLeft, oy: pages.offsetTop, SW: stage.clientWidth, SH: stage.clientHeight, W: pages.clientWidth, H: pages.clientHeight };
+}
+function paperRegion(fr, flow, sp, step, x0, w, extra = '') {
+  const f = h('div', { style: `position:absolute;top:0;left:0;width:${w}px;height:${fr.SH}px;overflow:hidden;background:var(--rbg);transform-origin:0 0;${extra}` });
+  const win = h('div', { style: `position:absolute;left:${fr.ox - x0}px;top:${fr.oy}px;width:${fr.W}px;height:${fr.H}px;overflow:hidden` });
+  const c = flow.cloneNode(true);
+  c.style.transition = 'none'; c.style.width = fr.W + 'px'; c.style.right = 'auto';
+  c.style.transform = `translateX(${-sp * step}px)`;
+  c.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+  win.append(c); f.append(win);
+  return f;
+}
+function flipPage(pages, flow, oldSp, newSp, step, d) {
+  flipCleanup?.();
+  flow.style.transition = 'none';
+  const fr = paperFrame(pages);
+  const W = fr.SW, H = fr.SH, two = fr.W >= 760, half = W / 2;
+  const layer = h('div', { class: 'flip', style: `position:absolute;inset:0;z-index:6;pointer-events:none;perspective:${Math.round(W * 2.2)}px` });
+  const region = (sp, x0, w, extra = '') => paperRegion(fr, flow, sp, step, x0, w, extra);
+  const shade = (from, to) => { const sh = h('div', { style: 'position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.28),rgba(0,0,0,0) 60%)' }); return [sh, from, to]; };
+  const anims = [];
+  const ease = { duration: 620, easing: 'cubic-bezier(.45,.05,.25,1)', fill: 'forwards' };
+  if (two) {
+    const fwd = d > 0;
+    // the half that stays put shows the old page until the leaf lands
+    const still = region(oldSp, fwd ? 0 : half, half, `left:${fwd ? 0 : half}px`);
+    const leaf = h('div', { style: `position:absolute;top:0;left:${fwd ? half : 0}px;width:${half}px;height:${H}px;transform-style:preserve-3d;transform-origin:${fwd ? 'left' : 'right'} center` });
+    const front = region(oldSp, fwd ? half : 0, half, 'backface-visibility:hidden;-webkit-backface-visibility:hidden');
+    const back = region(newSp, fwd ? 0 : half, half, 'backface-visibility:hidden;-webkit-backface-visibility:hidden;transform:rotateY(180deg)');
+    const [s1] = shade(); const [s2] = shade();
+    if (!fwd) { s1.style.background = 'linear-gradient(270deg,rgba(0,0,0,.28),rgba(0,0,0,0) 60%)'; } else { s2.style.background = 'linear-gradient(270deg,rgba(0,0,0,.28),rgba(0,0,0,0) 60%)'; }
+    s1.style.opacity = 0; s2.style.opacity = 0.6;
+    front.append(s1); back.append(s2);
+    leaf.append(front, back);
+    layer.append(still, leaf);
+    fr.stage.append(layer);
+    anims.push(leaf.animate([{ transform: 'rotateY(0deg)' }, { transform: `rotateY(${fwd ? -180 : 180}deg)` }], ease));
+    anims.push(s1.animate([{ opacity: 0 }, { opacity: 0.9 }], ease), s2.animate([{ opacity: 0.6 }, { opacity: 0 }], ease));
+  } else {
+    const fwd = d > 0;
+    const under = fwd ? null : region(oldSp, 0, W);
+    const leaf = region(fwd ? oldSp : newSp, 0, W, 'transform-origin:left center;box-shadow:0 0 30px rgba(0,0,0,.25)');
+    if (under) layer.append(under);
+    layer.append(leaf);
+    fr.stage.append(layer);
+    anims.push(leaf.animate(fwd ? [{ transform: 'rotateY(0deg)', opacity: 1 }, { transform: 'rotateY(-95deg)', opacity: 1 }] : [{ transform: 'rotateY(-95deg)' }, { transform: 'rotateY(0deg)' }], ease));
+  }
+  let done = false;
+  const end = () => { if (done) return; done = true; layer.remove(); flipCleanup = null; };
+  flipCleanup = end;
+  Promise.all(anims.map((a) => a.finished)).then(end, end);
+  setTimeout(end, 1200);
+}
+// soft page curl: drag a page corner with a finger (or mouse); the fold follows the pointer
+function pageCurl(pages, flow, v, d, startX, startY) {
+  flipCleanup?.();
+  const fr = paperFrame(pages);
+  const W = fr.SW, H = fr.SH, two = fr.W >= 760, half = two ? W / 2 : W;
+  startX += fr.ox; startY += fr.oy;
+  const oldSp = v.sp, newSp = v.sp + d, step = v.step;
+  const fwd = d > 0;
+  const spineX = two ? half : 0;
+  const R = fwd ? [spineX, W] : [0, spineX];          // the turning page, x range
+  const C = { x: fwd ? W : 0, y: startY > H / 2 ? H : 0 };
+  const layer = h('div', { class: 'flip curl', style: 'position:absolute;inset:0;z-index:6;pointer-events:none' });
+  const region = (sp) => paperRegion(fr, flow, sp, step, 0, W);
+  const poly = (pts) => pts.length < 3 ? 'polygon(0 0,0 0,0 0)' : `polygon(${pts.map((p) => `${p.x.toFixed(1)}px ${p.y.toFixed(1)}px`).join(',')})`;
+  const rect = (x0, x1) => [{ x: x0, y: 0 }, { x: x1, y: 0 }, { x: x1, y: H }, { x: x0, y: H }];
+  // keep only the points on one side of the fold (Sutherland–Hodgman against one line)
+  const clip = (pts, f) => {
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length], fa = f(a), fb = f(b);
+      if (fa <= 0) out.push(a);
+      if ((fa < 0 && fb > 0) || (fa > 0 && fb < 0)) { const t = fa / (fa - fb); out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }); }
+    }
+    return out;
+  };
+  const under = region(newSp), still = region(oldSp), front = region(oldSp);
+  const back = two ? region(newSp) : h('div', { style: `position:absolute;top:0;left:0;width:${W}px;height:${H}px;background:var(--rbg);transform-origin:0 0` });
+  under.style.clipPath = poly(rect(R[0], R[1]));
+  if (two) still.style.clipPath = poly(fwd ? rect(0, spineX) : rect(spineX, W)); else still.style.display = 'none';
+  const shadeU = h('div', { style: 'position:absolute;inset:0' });   // shadow the leaf casts on the page below
+  const shadeB = h('div', { style: 'position:absolute;inset:0' });   // light/shade on the back of the leaf
+  const edge = h('div', { style: 'position:absolute;inset:0' });     // soft shadow around the lifted leaf
+  layer.append(under, still, shadeU, front, edge, back, shadeB);
+  fr.stage.append(layer);
+  const grad = (dir, s, stops) => {
+    const th = Math.atan2(dir.x, -dir.y);
+    const L = Math.abs(W * Math.sin(th)) + Math.abs(H * Math.cos(th));
+    const s0 = (s.x - (W / 2 - dir.x * L / 2)) * dir.x + (s.y - (H / 2 - dir.y * L / 2)) * dir.y;
+    return `linear-gradient(${(th * 180 / Math.PI).toFixed(1)}deg,${stops.map(([c, o]) => `${c} ${(s0 + o).toFixed(1)}px`).join(',')})`;
+  };
+  const S1 = { x: spineX, y: C.y }, S2 = { x: spineX, y: H - C.y };
+  const R1 = two ? half : W, R2 = Math.hypot(R1, H);
+  let P = { ...C };
+  const place = (px, py) => {
+    let p = { x: px, y: Math.max(-H * 0.1, Math.min(H * 1.1, py)) };
+    // the paper is attached at the spine: the corner can't move further from it than the page is wide
+    let dx = p.x - S1.x, dy = p.y - S1.y, r = Math.hypot(dx, dy);
+    if (r > R1) { p = { x: S1.x + dx / r * R1, y: S1.y + dy / r * R1 }; }
+    dx = p.x - S2.x; dy = p.y - S2.y; r = Math.hypot(dx, dy);
+    if (r > R2) { p = { x: S2.x + dx / r * R2, y: S2.y + dy / r * R2 }; }
+    P = p;
+    const vx = C.x - p.x, vy = C.y - p.y, len = Math.hypot(vx, vy);
+    if (len < 0.5) { front.style.clipPath = poly(rect(R[0], R[1])); back.style.display = shadeB.style.display = shadeU.style.display = edge.style.display = 'none'; return; }
+    back.style.display = shadeB.style.display = shadeU.style.display = edge.style.display = '';
+    const n = { x: vx / len, y: vy / len }, M = { x: (C.x + p.x) / 2, y: (C.y + p.y) / 2 };
+    const side = (q) => (q.x - M.x) * n.x + (q.y - M.y) * n.y;       // > 0: the part that has been lifted
+    const page = rect(R[0], R[1]);
+    const keep = clip(page, side);
+    const lifted = clip(page, (q) => -side(q));
+    const refl = (q) => { const k = 2 * side(q); return { x: q.x - k * n.x, y: q.y - k * n.y }; };
+    front.style.clipPath = poly(keep);
+    // back of the leaf: the next page, mirrored at the spine then at the fold (two mirrors = a rotation, so text reads normally)
+    const a = 1 - 2 * n.x * n.x, b = -2 * n.x * n.y, dd = 1 - 2 * n.y * n.y, k = 2 * (M.x * n.x + M.y * n.y);
+    const e = k * n.x, f = k * n.y;
+    if (two) {
+      // compose with x -> 2*spine - x
+      back.style.transform = `matrix(${-a},${-b},${b},${dd},${(a * 2 * spineX + e).toFixed(2)},${(b * 2 * spineX + f).toFixed(2)})`;
+      back.style.clipPath = poly(lifted.map((q) => ({ x: 2 * spineX - q.x, y: q.y })));
+    } else {
+      back.style.transform = 'none';
+      back.style.clipPath = poly(lifted.map(refl));
+    }
+    const lp = poly(lifted.map(refl));
+    const dark = isDark();
+    shadeB.style.clipPath = lp;
+    shadeB.style.background = grad({ x: -n.x, y: -n.y }, M, dark ? [['rgba(255,255,255,.10)', 0], ['rgba(255,255,255,.03)', 18], ['rgba(0,0,0,.25)', 60], ['rgba(0,0,0,0)', 140]] : [['rgba(0,0,0,.16)', 0], ['rgba(255,255,255,.0)', 16], ['rgba(0,0,0,.05)', 50], ['rgba(0,0,0,0)', 160]]);
+    shadeU.style.clipPath = poly(lifted);
+    shadeU.style.background = grad(n, M, [[`rgba(0,0,0,${dark ? .6 : .32})`, 0], ['rgba(0,0,0,0)', Math.min(60, len / 2 + 8)]]);
+    edge.style.clipPath = poly(keep);
+    edge.style.background = grad({ x: -n.x, y: -n.y }, M, [[`rgba(0,0,0,${dark ? .35 : .12})`, 0], ['rgba(0,0,0,0)', Math.min(40, len / 3 + 6)]]);
+  };
+  place(C.x, C.y);
+  let raf = 0, done = false;
+  const tween = (to, ms, cb) => {
+    cancelAnimationFrame(raf);
+    const from = { ...P }, t0 = performance.now();
+    const tick = (t) => {
+      const u = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - u, 3);
+      place(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+      if (u < 1) raf = requestAnimationFrame(tick); else cb();
+    };
+    raf = requestAnimationFrame(tick);
+  };
+  const end = () => { if (done) return; done = true; cancelAnimationFrame(raf); layer.remove(); if (flipCleanup === end) flipCleanup = null; };
+  flipCleanup = end;
+  const dragOff = { x: C.x - startX, y: C.y - startY };   // keep the corner where the finger grabbed it
+  return {
+    move: (x, y) => place(x + fr.ox + dragOff.x * 0.4, y + fr.oy + dragOff.y * 0.4),
+    release: (vx) => {
+      const turned = fwd ? (P.x < spineX + (R[1] - R[0]) * 0.55 || vx < -0.5) : (P.x > spineX - (R[1] - R[0]) * 0.55 || vx > 0.5);
+      const keepGoing = fwd ? vx <= 0.5 : vx >= -0.5;
+      if (turned && keepGoing) {
+        const target = two ? { x: 2 * spineX - C.x, y: C.y } : { x: -W, y: C.y };
+        tween(target, 260, () => { v.noFlip = true; v.turn(d); v.noFlip = false; requestAnimationFrame(end); });
+      } else tween(C, 220, end);
+    },
+    cancel: () => tween(C, 180, end),
+  };
+}
+// ---------- read aloud: sentence by sentence from the current page ----------
+const ICON_ERASER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 3.8 20.2 7.8a1.5 1.5 0 0 1 0 2.1L11 19H6.5l-3-3a1.5 1.5 0 0 1 0-2.1L14.1 3.8a1.5 1.5 0 0 1 2.1 0z"/><path d="M9 8.5l6.5 6.5M11 19h9"/></svg>';
+const ICON_SPK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>';
+const ICON_PLAY = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>';
+const ICON_PAUSE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg>';
+const ICON_BACK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M14 9l-3 3 3 3"/></svg>';
+const ICON_FWD = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/><path d="M10 9l3 3-3 3"/></svg>';
+function chapterSentences(ch) {
+  const out = [];
+  (ch.paras || []).forEach((para, pi) => {
+    let at = 0;
+    for (const sn of sentencesOf(para, LANG)) { const i = para.indexOf(sn, at); if (i < 0) continue; out.push({ p: pi, a: i, b: i + sn.length, t: sn }); at = i + sn.length; }
+  });
+  return out;
+}
+function readAloudControl(box, v, pages, flow) {
+  const draw = () => {
+    const ra = S.readAloud;
+    if (!ra || ra.v !== v) { box.replaceChildren(iconBtn(ICON_SPK, 'Read aloud', () => startReadAloud(v, pages, flow, draw))); return; }
+    box.replaceChildren(h('span', { class: 'rdctl' },
+      iconBtn(ICON_BACK, 'Previous sentence', () => ra.jump(-1)),
+      iconBtn(ra.paused ? ICON_PLAY : ICON_PAUSE, ra.paused ? 'Play' : 'Pause', () => ra.toggle()),
+      iconBtn(ICON_FWD, 'Next sentence', () => ra.jump(1))));
+  };
+  draw();
+  v.drawRead = draw;
+}
+function firstVisibleSentence(pages, flow, sents) {
+  const r = pages.getBoundingClientRect();
+  let tok = null;
+  for (const sp of flow.querySelectorAll('p[data-p] .w')) { const x = sp.getBoundingClientRect(); if (x.right > r.left + 2 && x.left < r.right) { tok = sp; break; } }
+  if (!tok) return 0;
+  const p = +tok.closest('p').dataset.p, o = +tok.dataset.o;
+  const i = sents.findIndex((s2) => s2.p === p && o < s2.b);
+  return Math.max(0, i);
+}
+function startReadAloud(v, pages, flow, draw) {
+  S.readAloud?.stop();
+  const sents = chapterSentences(v.chData || {});
+  if (!sents.length) return;
+  const voice = rset().voice || '';
+  const rate = settings().ttsRate || 0.95;
+  const CH = 25;
+  const ra = { v, i: firstVisibleSentence(pages, flow, sents), paused: false, gen: 0, sentTo: 0 };
+  const mark = (i) => {
+    flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    const s2 = sents[i]; if (!s2) return;
+    const pe = flow.querySelector(`p[data-p="${s2.p}"]`); if (!pe) return;
+    let first = null;
+    for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { sp.classList.add('rdcur'); first = first || sp; } }
+    // turn the page when the sentence starts beyond it
+    if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
+  };
+  const lines = (from, n) => sents.slice(from, from + n).map((s2, k) => ({ text: s2.t, id: String(from + k), language: LANG, ...(voice ? { voice } : {}), rate }));
+  const useClaude = () => S.tts && settings().ttsVoice !== 'device' && !ra.device;
+  const play = (from) => {
+    const g = ++ra.gen;
+    ra.i = from; ra.paused = false; draw();
+    if (from >= sents.length) { ra.stop(); return; }
+    if (useClaude()) {
+      ra.sentTo = Math.min(sents.length, from + CH);
+      mark(from);
+      const t0 = Date.now();
+      setTimeout(() => { if (g === ra.gen && S.readAloud === ra && !ra.paused && (S.ttsStarted || 0) < t0) { toast(`Claude voice silent (${S.ttsState || 'no state'}); using device voice`); ra.device = true; try { S.tts.stop(); } catch (e) { /* ignore */ } play(ra.i); } }, 6000);
+      S.tts.speak(lines(from, CH)).catch((e) => { if (g === ra.gen && e?.code && !['viewer_stopped', 'replaced', 'aborted'].includes(e.code)) { toast('Read aloud: ' + e.code); } });
+    } else {
+      try { speechSynthesis.cancel(); } catch (e) { toast('Audio unavailable here'); return; }
+      const say = (i) => {
+        if (g !== ra.gen || i >= sents.length) { if (i >= sents.length) ra.stop(); return; }
+        ra.i = i; mark(i);
+        const u = new SpeechSynthesisUtterance(sents[i].t);
+        u.lang = LANGS[LANG].bcp; u.rate = rate;
+        const vv = bestVoice(); if (vv) { u.voice = vv; u.lang = vv.lang; }
+        u.onend = () => say(i + 1);
+        speechSynthesis.speak(u);
+      };
+      say(from);
+    }
+  };
+  if (S.tts) {
+    ra.offLine = S.tts.onLine?.(({ id }) => {
+      if (S.readAloud !== ra || id == null) return;
+      const i = +id; ra.i = i; mark(i);
+      if (i >= ra.sentTo - 5 && ra.sentTo < sents.length) { const from = ra.sentTo; ra.sentTo = Math.min(sents.length, from + CH); S.tts.add(lines(from, CH)).catch(() => {}); }
+    });
+    ra.offState = S.tts.onState?.(({ state, reason }) => {
+      if (S.readAloud !== ra) return;
+      if (state === 'idle' && reason === 'completed' && ra.i >= sents.length - 1) ra.stop();
+      else if (state === 'idle' && reason === 'viewer_stopped') ra.stop();
+    });
+  }
+  ra.toggle = () => {
+    if (useClaude()) { if (ra.paused) S.tts.resume(); else S.tts.pause(); }
+    else { try { if (ra.paused) speechSynthesis.resume(); else speechSynthesis.pause(); } catch (e) { /* ignore */ } }
+    ra.paused = !ra.paused; draw();
+  };
+  ra.jump = (d) => play(Math.max(0, Math.min(sents.length - 1, ra.i + d)));
+  ra.stop = (keepCtl) => {
+    ra.gen++;
+    try { if (S.tts) S.tts.stop(); } catch (e) { /* ignore */ }
+    try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    try { typeof ra.offLine === 'function' && ra.offLine(); typeof ra.offState === 'function' && ra.offState(); } catch (e) { /* ignore */ }
+    flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    if (S.readAloud === ra) S.readAloud = null;
+    v.drawRead?.();
+  };
+  S.readAloud = ra;
+  play(ra.i);
+}
+const hasSel = () => { const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
+function applyReadStyle(stage, flow) {
+  const rs = rset();
+  stage.className = `reader bg-${rbg()}`;
+  const fam = { Literata: "Literata,Georgia,'Noto Serif SC',serif", Garamond: "'EB Garamond',Garamond,Georgia,serif", Raleway: "Raleway,sans-serif" }[rs.font] || 'Literata,serif';
+  flow.style.fontFamily = fam;
+  flow.style.fontSize = rs.size + 'px';
+  flow.style.lineHeight = { tight: 1.45, normal: 1.65, loose: 1.9 }[rs.lh] || 1.65;
+  for (const k of ['A', 'B', 'C']) flow.classList.toggle('hl' + k, !!rs.hl[k]);
+}
+function paintWords(flow, only) {
+  for (const sp of flow.querySelectorAll(only ? `.w[data-l="${CSS.escape(only)}"]` : '.w[data-l]')) {
+    const st = S.words.get(sp.dataset.l)?.s;
+    sp.classList.toggle('sure', st === 'S');
+    sp.classList.toggle('lrn', st === 'L');
+  }
+}
+function readerAfterUndo(u) {
+  const flow = document.querySelector('.flow'); if (!flow) return;
+  for (const c of u.changes) paintWords(flow, c.lemma);
+  refreshUndo();
+  const lk = document.querySelector('.lookup'); if (lk && lk.dataset.l) openLookup(lk.dataset.l);
+}
+function readerSettings(anchor) {
+  document.querySelector('.rpop')?.remove();
+  const rs = rset();
+  const save = (patch) => { saveSettings({ read: { ...rset(), ...patch } }); const st = document.querySelector('.reader'), fl = document.querySelector('.flow'); applyReadStyle(st, fl); S.view.relayout?.(); };
+  const seg = (label, key, opts) => h('div', { class: 'rrow' }, h('span', { class: 'lbl' }, label), h('div', { class: 'seg' }, opts.map(([val, txt]) => { const bt = h('button', { class: rs[key] === val ? 'on' : '', onclick: () => { save({ [key]: val }); pop.remove(); readerSettings(anchor); } }, txt); return bt; })));
+  const size = h('input', { type: 'range', min: 14, max: 28, value: rs.size, oninput: () => save({ size: +size.value }) });
+  const hlRow = h('div', { class: 'rrow' }, h('span', { class: 'lbl' }, 'Level highlights'), ...GROUPS.filter((g) => g.key !== 'X').map((G) => {
+    const cb = h('input', { type: 'checkbox', onchange: () => save({ hl: { ...rset().hl, [G.key]: cb.checked } }) }); cb.checked = !!rs.hl[G.key];
+    return h('label', { class: 'setrow' }, h('span', {}, G.label), cb);
+  }));
+  const pop = h('div', { class: 'rpop' },
+    h('div', { class: 'rrow' }, h('span', { class: 'lbl' }, 'Size'), size),
+    seg('Font', 'font', [['Literata', 'Literata'], ['Garamond', 'Garamond'], ['Raleway', 'Raleway']]),
+    seg('Background', 'bg', [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']]),
+    seg('Line spacing', 'lh', [['tight', 'Tight'], ['normal', 'Normal'], ['loose', 'Loose']]),
+    TOUCH_DEV ? seg('Page turn', 'turn', [['flip', 'Book'], ['slide', 'Slide']]) : null,
+    seg('Reading voice', 'voice', [['', 'Claude'], ['buttery', 'Buttery'], ['airy', 'Airy'], ['glassy', 'Glassy'], ['rounded', 'Rounded']]),
+    hlRow);
+  document.body.append(pop);
+  setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('pointerdown', off); } }), 0);
+}
+function sentenceAround(el) {
+  const pe = el.closest('p[data-p]'); if (!pe) return '';
+  const para = S.view.chData?.paras?.[+pe.dataset.p] || '';
+  const o = +el.dataset.o;
+  let at = 0;
+  for (const s2 of sentencesOf(para)) { const i = para.indexOf(s2, at); if (i <= o && o < i + s2.length) return s2; at = i + s2.length; }
+  return '';
+}
+function openLookup(lemma, el) {
+  document.querySelector('.lookup')?.remove();
+  const v = S.view;
+  if (el) v.lkSent = sentenceAround(el);
+  const e = v.chData?.words?.[lemma] || {}, lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
+  const ctx = { sentence: v.lkSent || '', pos: lx.p?.[0] || e.pos, level: e.lv, helpLang: settings().helpLang };
+  const act = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`, { [lemma]: v.lkSent }); paintWords(document.querySelector('.flow'), lemma); refreshUndo(); panel.remove(); };
+  const panel = h('aside', { class: 'lookup', 'data-l': lemma },
+    h('div', { class: 'lkbody' },
+    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => panel.remove() }, '×'),
+    h('div', { class: 'tags' }, e.lv || lx.lv ? h('span', { class: `pill lv lv${(e.lv || lx.lv)[0]}` }, (e.lv || lx.lv) + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'), h('span', { class: 'pill' }, st === 'L' ? 'Seen' : st === 'S' ? 'Sure' : 'NEW')),
+    h('div', { class: 'word lkw' }, lemma),
+    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', 'aria-label': 'Play word', onclick: () => speak(lemma) }, waveIcon())),
+    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx, 2)),
+    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Dictionary'), dictBlock(lemma, lx, ctx)),
+    conjBlock(lemma),
+    h('div', { class: 'lksec' }, infoBlock(lemma, lx, ctx))),
+    h('div', { class: 'actions lkact' }, h('button', { onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary', onclick: () => act('L') }, 'STUDY')));
+  document.body.append(panel);
+  if (!el?.dataset?.auto) autoPlay(lemma);
+  const off = (e) => { if (!document.body.contains(panel)) return cleanup(); if (e.type === 'keydown' ? e.key === 'Escape' : !panel.contains(e.target) && !e.target.closest?.('.w,.selpop,.modal')) { panel.remove(); cleanup(); } };
+  const cleanup = () => { document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', off); };
+  setTimeout(() => { document.addEventListener('pointerdown', off, true); document.addEventListener('keydown', off); }, 0);
+}
+function selOffsets(range) {
+  const pos = (node, off) => {
+    const el = (node.nodeType === 3 ? node.parentElement : node).closest('span[data-o]');
+    const pe = (node.nodeType === 3 ? node.parentElement : node).closest('p[data-p]');
+    if (!el || !pe) return null;
+    return { p: +pe.dataset.p, o: +el.dataset.o + (node.nodeType === 3 ? off : 0) };
+  };
+  const a = pos(range.startContainer, range.startOffset), z = pos(range.endContainer, range.endOffset);
+  return a && z ? { p1: a.p, s: a.o, p2: z.p, e: z.o } : null;
+}
+function selPopover(flow) {
+  document.querySelector('.selpop')?.remove();
+  const sel = getSelection();
+  if (!sel || sel.isCollapsed || !flow.contains(sel.anchorNode)) return;
+  const range = sel.getRangeAt(0), text = String(sel).trim();
+  if (!text) return;
+  const rect = range.getBoundingClientRect();
+  const v = S.view;
+  const off = selOffsets(range); if (!off) return;
+  const add = (comment) => {
+    const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ch: v.ch, ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), sp: v.sp }]);
+    saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch);
+  };
+  const pop = h('div', { class: 'selpop', style: `left:${Math.max(8, rect.left + rect.width / 2 - 120)}px;top:${Math.max(8, rect.top - 52)}px` },
+    h('button', { onclick: () => add('') }, 'Highlight'),
+    h('button', { onclick: () => { const ta = h('textarea', { rows: 4, class: 'search', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
+    h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up'));
+  document.body.append(pop);
+}
+function paintNotes(flow, bookId, chIdx) {
+  for (const el of flow.querySelectorAll('.hl,.hlc')) { el.classList.remove('hl', 'hlc'); delete el.dataset.n; }
+  const items = notesOf(bookId).filter((n) => n.ch === chIdx);
+  if (!items.length) return;
+  for (const pe of flow.querySelectorAll('p[data-p]')) {
+    const p = +pe.dataset.p;
+    for (const n of items) {
+      if (p < n.p1 || p > n.p2) continue;
+      for (const sp of pe.querySelectorAll('span[data-o]')) {
+        const o = +sp.dataset.o, end = o + sp.textContent.length;
+        const from = p === n.p1 ? n.s : 0, to = p === n.p2 ? n.e : Infinity;
+        if (end > from && o < to) { sp.classList.add(n.c ? 'hlc' : 'hl'); sp.dataset.n = n.id; }
+      }
+    }
+  }
+}
+function notePopover(sp, sticky) {
+  const v = S.view;
+  const id = sp.dataset.n;
+  const old = document.querySelector('.notepop');
+  if (old && old.dataset.id === id) { if (sticky) old.dataset.sticky = '1'; return; }
+  if (old && old.dataset.sticky && !sticky) return;
+  old?.remove();
+  const n = notesOf(v.bookId).find((x) => x.id === id); if (!n) return;
+  const r = sp.getBoundingClientRect();
+  const ta = h('textarea', { rows: 3, class: 'search', placeholder: 'Comment' }); ta.value = n.c || '';
+  const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); };
+  const w = sp.closest('.w') || (sp.classList.contains('w') ? sp : null);
+  const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${Math.min(innerHeight - 220, r.bottom + 8)}px` },
+    h('blockquote', { class: 'q' }, n.text.length > 160 ? n.text.slice(0, 159) + '…' : n.text),
+    ta,
+    h('div', { class: 'nprow' },
+      w?.dataset.l ? h('button', { class: 'ghost small', onclick: () => { pop.remove(); openLookup(w.dataset.l, w); } }, 'Look up') : null,
+      h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); } }, 'Delete'),
+      h('button', { class: 'primary small', onclick: () => { save(); pop.remove(); } }, 'Save')));
+  if (sticky) pop.dataset.sticky = '1';
+  ta.addEventListener('focus', () => { pop.dataset.sticky = '1'; });
+  document.body.append(pop);
+  const leave = (e) => { if (pop.dataset.sticky) return; if (!pop.contains(e.relatedTarget) && !e.relatedTarget?.closest?.(`[data-n="${id}"]`)) { pop.remove(); } };
+  sp.addEventListener('mouseleave', leave, { once: true });
+  pop.addEventListener('mouseleave', leave);
+  setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!pop.isConnected) return document.removeEventListener('pointerdown', off, true); if (!pop.contains(e.target)) { if (ta.value.trim() !== (n.c || '')) save(); pop.remove(); document.removeEventListener('pointerdown', off, true); } }, true), 0);
+}
+const ROMAN = (n) => { const m = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]; let r = ''; let x = n; for (const [v2, s2] of [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], ...m]) while (x >= v2) { r += s2; x -= v2; } return r; };
+function bookNotesRow(bookId) {
+  const items = notesOf(bookId);
+  const nc = items.filter((n) => n.c).length;
+  const row = h('div', { class: 'notesrow' },
+    h('button', { class: 'nrhead', onclick: () => go({ name: 'notes', bookId, f: 'all' }) }, h('b', {}, 'Notes'), h('span', { class: 'mute' }, `${items.length} highlights · ${nc} comments`), h('span', {}, 'View all →')));
+  const recent = items.slice().sort((a, b) => b.t - a.t).slice(0, 3);
+  for (const n of recent) row.append(noteCard(bookId, n, true));
+  return row;
+}
+function noteCard(bookId, n, compact) {
+  const b = S.books.get(bookId);
+  return h('div', { class: 'ncard' + (compact ? ' compact' : '') },
+    h('blockquote', { class: 'q' }, n.text.length > 280 ? n.text.slice(0, 279) + '…' : n.text),
+    n.c ? h('p', { class: 'ncom' }, '✎ ' + n.c) : null,
+    h('div', { class: 'nfoot' }, h('span', { class: 'small mute' }, `${ROMAN(n.ch + 1)} · ${b?.chapters?.[n.ch]?.t || ''}`),
+      compact ? null : h('button', { class: 'ghost small', 'aria-label': 'Delete note', onclick: () => { saveNotes(bookId, notesOf(bookId).filter((x) => x.id !== n.id)); render(); } }, 'Delete'),
+      h('button', { class: 'ghost small', onclick: () => openReader(bookId, n.ch, n.sp || 0) }, 'Open →')));
+}
+function renderNotes() {
+  const v = S.view, b = S.books.get(v.bookId);
+  if (!b) return go({ name: 'home' });
+  $app.append(topBar(b.title, () => go({ name: 'book', id: v.bookId })));
+  const items = notesOf(v.bookId);
+  const nc = items.filter((n) => n.c).length;
+  const shown = items.filter((n) => (v.f === 'comments' ? n.c : true) && (v.ch == null || n.ch === v.ch));
+  const chSel = h('select', { onchange: () => { v.ch = chSel.value === '' ? null : +chSel.value; render(); } }, h('option', { value: '' }, 'All chapters'), ...b.chapters.map((c, i) => { const o = h('option', { value: i }, `${ROMAN(i + 1)} · ${c.t}`); if (v.ch === i) o.selected = true; return o; }));
+  const side = h('div', { class: 'nside' }, h('p', { class: 'small mute' }, b.title), h('h1', {}, 'Notes'), h('p', { class: 'mute' }, `${items.length} highlights / ${nc} with comments`),
+    h('div', { class: 'seg' }, h('button', { class: v.f !== 'comments' ? 'on' : '', onclick: () => { v.f = 'all'; render(); } }, 'All'), h('button', { class: v.f === 'comments' ? 'on' : '', onclick: () => { v.f = 'comments'; render(); } }, 'Comments')), chSel);
+  const main = h('div', { class: 'nmain' });
+  const byCh = new Map();
+  for (const n of shown) { if (!byCh.has(n.ch)) byCh.set(n.ch, []); byCh.get(n.ch).push(n); }
+  for (const chI of [...byCh.keys()].sort((a, b2) => b2 - a)) {
+    main.append(h('h2', {}, `${ROMAN(chI + 1)} · ${b.chapters[chI]?.t || ''}`));
+    for (const n of byCh.get(chI).sort((a, b2) => a.p1 - b2.p1 || a.s - b2.s)) main.append(noteCard(v.bookId, n, false));
+  }
+  if (!shown.length) main.append(h('p', { class: 'mute' }, '—'));
+  $app.append(h('div', { class: 'wrap notes' }, side, main));
+}
+
+// ---------- names ----------
+async function renderNames() {
+  const v = S.view, b = S.books.get(v.bookId);
+  if (!b) return go({ name: 'home' });
+  $app.append(topBar(b.title, () => go({ name: 'book', id: v.bookId })));
+  const wrap = h('div', { class: 'wrap notes' });
+  $app.append(wrap);
+  wrap.append(h('p', { class: 'mute' }, 'Loading…'));
+  const chs = await Promise.all(b.chapters.map((c) => getChapter(c.asset).catch(() => ({ names: {} }))));
+  if (S.view !== v) return;
+  const agg = new Map();
+  chs.forEach((ch, i) => { for (const [n, c] of Object.entries(ch.names || {})) { const a = agg.get(n) || { n, c: 0, first: i }; a.c += c; agg.set(n, a); } });
+  for (const n of b.addNames || []) if (!agg.has(n)) agg.set(n, { n, c: 0, first: null, added: true });
+  const not = new Set(b.notNames || []);
+  const rows = [...agg.values()].sort((x, y) => y.c - x.c);
+  const isName = (r) => (r.added ? true : !not.has(r.n));
+  const count = rows.filter(isName).length;
+  const addIn = h('input', { class: 'search', placeholder: 'Add a name' });
+  const side = h('div', { class: 'nside' }, h('p', { class: 'small mute' }, b.title), h('h1', {}, 'Names'), h('p', { class: 'mute' }, `${count} names · skipped in word lists`),
+    h('div', { style: 'display:flex;gap:8px' }, addIn, h('button', { onclick: () => { const x = addIn.value.trim(); if (!x) return; b.addNames = [...new Set([...(b.addNames || []), x])]; queueWrite(v.bookId, { addNames: b.addNames }); render(); } }, '+ Add')));
+  const tb = h('table', { class: 'ntab' }, h('thead', {}, h('tr', {}, ...['Name', 'In book', 'First', 'Is a name'].map((t) => h('th', {}, t)))));
+  const body = h('tbody', {});
+  for (const r of rows) {
+    const cb = h('input', { type: 'checkbox', onchange: () => {
+      if (r.added) { b.addNames = (b.addNames || []).filter((x) => x !== r.n); queueWrite(v.bookId, { addNames: b.addNames }); }
+      else { const s2 = new Set(b.notNames || []); cb.checked ? s2.delete(r.n) : s2.add(r.n); b.notNames = [...s2]; queueWrite(v.bookId, { notNames: b.notNames }); }
+    } });
+    cb.checked = isName(r);
+    body.append(h('tr', {}, h('td', {}, h('b', {}, r.n)), h('td', { class: 'num' }, String(r.c)), h('td', {}, r.first == null ? '—' : ROMAN(r.first + 1)), h('td', {}, cb)));
+  }
+  tb.append(body);
+  wrap.replaceChildren(side, h('div', { class: 'nmain' }, tb));
+}
