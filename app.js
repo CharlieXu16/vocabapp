@@ -989,7 +989,7 @@ function markLemma(s, lemma) {
 function exampleRow(fr, en, zh, lemma) {
   return h('div', { class: 'exrow' },
     h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr), 'aria-label': 'Play sentence' }, waveIcon()), h('span', {}, markLemma(fr, lemma))),
-    en || zh ? h('p', { class: 'extr small mute' }, [en, zh].filter(Boolean).join('  ·  ')) : null);
+    (() => { const st = settings(); const t = [st.exEn !== false ? en : '', st.exZh !== false ? zh : ''].filter(Boolean); return t.length ? h('p', { class: 'extr small mute' }, t.join('  ·  ')) : null; })());
 }
 function exampleBlock(lemma, ctx, max = 3) {
   const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
@@ -1135,7 +1135,8 @@ function dictBlock(lemma, lx, ctx) {
       else { delete zhBody.dataset.loaded; fillAI(zhBody, 'zh', lemma, ctx); }
     });
   };
-  const links = settings().enzh === false ? null : h('div', { class: 'links' }, LANG === 'en' ? null : tog('EN', enBody), tog('ZH', zhBody, openZh));
+  const dst = settings(), showEn = LANG !== 'en' && (dst.dictEn ?? dst.enzh) !== false, showZh = (dst.dictZh ?? dst.enzh) !== false;
+  const links = showEn || showZh ? h('div', { class: 'links' }, showEn ? tog('EN', enBody) : null, showZh ? tog('ZH', zhBody, openZh) : null) : null;
   return h('div', {}, tabs, box, links, enBody, zhBody);
 }
 function infoBlock(lemma, lx, ctx) {
@@ -1273,7 +1274,10 @@ function renderSettings() {
       r.addEventListener('pointermove', move); r.addEventListener('pointerup', up); r.addEventListener('pointercancel', up);
     };
     drawDicts();
-    return sec('Dictionaries · ' + LANGS[l].native, dictBox);
+    const open = !!S.dictOpen?.[l];
+    const body = h('div', { hidden: !open }, dictBox);
+    const head = h('button', { class: 'lbl sechead', 'aria-expanded': String(open), onclick: () => { S.dictOpen = { ...(S.dictOpen || {}), [l]: body.hidden }; body.hidden = !body.hidden; head.setAttribute('aria-expanded', String(!body.hidden)); } }, 'Dictionaries · ' + LANGS[l].native);
+    return h('section', { class: 'setsec' }, head, body);
   };
   loadVoices();
   // data
@@ -1419,7 +1423,8 @@ function renderSettings() {
       row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
       row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })())),
     ...enabledLangs().map(dictSection),
-    sec('Dictionaries', row('EN · ZH', sw(st.enzh !== false, (x) => saveSettings({ enzh: x })))),
+    sec('Dictionaries', row('English dictionary', sw((st.dictEn ?? st.enzh) !== false, (x) => saveSettings({ dictEn: x }))), row('Chinese dictionary', sw((st.dictZh ?? st.enzh) !== false, (x) => saveSettings({ dictZh: x })))),
+    sec('Example translations', row('English', sw(st.exEn !== false, (x) => saveSettings({ exEn: x }))), row('Chinese', sw(st.exZh !== false, (x) => saveSettings({ exZh: x })))),
     sec('Data', fullRow, h('div', { class: 'setrow' }, h('span', {}, 'Words only'), h('span', { style: 'display:flex;gap:8px' }, expBtn, impBtn))));
   $app.append(wrap);
 }
@@ -1979,21 +1984,21 @@ function flipPage(pages, flow, oldSp, newSp, step, d) {
   const anims = [];
   const ease = { duration: 620, easing: 'cubic-bezier(.45,.05,.25,1)', fill: 'forwards' };
   if (two) {
+    // flat (2D) turn: the old half folds into the spine, then the new half unfolds on the other side.
+    // No 3D faces, so no browser draws one page through another.
     const fwd = d > 0;
-    // the half that stays put shows the old page until the leaf lands
     const still = region(oldSp, fwd ? 0 : half, half, `left:${fwd ? 0 : half}px`);
-    const leaf = h('div', { style: `position:absolute;top:0;left:${fwd ? half : 0}px;width:${half}px;height:${H}px;transform-style:preserve-3d;transform-origin:${fwd ? 'left' : 'right'} center` });
-    const front = region(oldSp, fwd ? half : 0, half, 'backface-visibility:hidden;-webkit-backface-visibility:hidden');
-    const back = region(newSp, fwd ? 0 : half, half, 'backface-visibility:hidden;-webkit-backface-visibility:hidden;transform:rotateY(180deg)');
-    const [s1] = shade(); const [s2] = shade();
-    if (!fwd) { s1.style.background = 'linear-gradient(270deg,rgba(0,0,0,.28),rgba(0,0,0,0) 60%)'; } else { s2.style.background = 'linear-gradient(270deg,rgba(0,0,0,.28),rgba(0,0,0,0) 60%)'; }
-    s1.style.opacity = 0; s2.style.opacity = 0.6;
-    front.append(s1); back.append(s2);
-    leaf.append(front, back);
-    layer.append(still, leaf);
+    const front = region(oldSp, fwd ? half : 0, half, `left:${fwd ? half : 0}px;transform-origin:${fwd ? 'left' : 'right'} center;box-shadow:0 0 24px rgba(0,0,0,.18)`);
+    const back = region(newSp, fwd ? 0 : half, half, `left:${fwd ? 0 : half}px;transform-origin:${fwd ? 'right' : 'left'} center;transform:scaleX(0);box-shadow:0 0 24px rgba(0,0,0,.18)`);
+    const g1 = h('div', { style: `position:absolute;inset:0;background:linear-gradient(${fwd ? 90 : 270}deg,rgba(0,0,0,.35),rgba(0,0,0,.08) 70%,rgba(0,0,0,0));opacity:0` });
+    const g2 = h('div', { style: `position:absolute;inset:0;background:linear-gradient(${fwd ? 270 : 90}deg,rgba(0,0,0,.3),rgba(0,0,0,.05) 70%,rgba(0,0,0,0));opacity:.9` });
+    front.append(g1); back.append(g2);
+    layer.append(still, front, back);
     fr.stage.append(layer);
-    anims.push(leaf.animate([{ transform: 'rotateY(0deg)' }, { transform: `rotateY(${fwd ? -180 : 180}deg)` }], ease));
-    anims.push(s1.animate([{ opacity: 0 }, { opacity: 0.9 }], ease), s2.animate([{ opacity: 0.6 }, { opacity: 0 }], ease));
+    const half1 = { duration: 300, easing: 'cubic-bezier(.5,0,.9,.6)', fill: 'forwards' };
+    const half2 = { duration: 320, delay: 300, easing: 'cubic-bezier(.1,.4,.5,1)', fill: 'forwards' };
+    anims.push(front.animate([{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], half1), g1.animate([{ opacity: 0 }, { opacity: 1 }], half1));
+    anims.push(back.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], half2), g2.animate([{ opacity: 0.9 }, { opacity: 0 }], half2));
   } else {
     const fwd = d > 0;
     const under = fwd ? null : region(oldSp, 0, W);

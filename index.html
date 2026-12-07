@@ -391,6 +391,9 @@ html.dark .toast{background:#1E1E1E;border:1px solid rgba(255,255,255,.2)}
 .itl{display:flex;align-items:center;gap:8px;font-size:14px}
 .diag{padding:0 0 10px;line-height:1.4;word-break:break-word}
 .top{padding-top:max(8px,env(safe-area-inset-top))}
+.sechead{display:flex;width:100%;justify-content:space-between;align-items:center;background:none;border:0;padding:0;cursor:pointer;text-align:left;color:inherit;font:inherit}
+.sechead::after{content:'';width:7px;height:7px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(45deg);margin:0 4px 4px 0;transition:transform .2s}
+.sechead[aria-expanded="true"]::after{transform:rotate(225deg);margin-bottom:-4px}
 </style>
 
 </head>

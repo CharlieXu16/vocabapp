@@ -227,7 +227,11 @@
     const emit = (set, x) => { for (const f of set) { try { f(x); } catch (e) { /* ignore */ } } };
     let queue = [], gen = 0, playing = false, paused = false, done = null, opts = {};
     const model = () => LS.get('ttsModel') || 'gpt-4o-mini-tts';
-    const style = (lang) => LS.get('ttsStyle') || `Speak in clear, natural, standard ${LANG_NAME[lang] || ''} with a native accent, like a calm language teacher pronouncing for a learner. Neutral and warm, not theatrical. Read exactly the given text.`;
+    const style = (lang) => {
+      const L = LANG_NAME[lang] || 'French';
+      const must = `The text is ${L}. Always pronounce it as a native ${L} speaker would, with ${L} pronunciation, even for a single word or a word that also exists in English. Read exactly the given text, nothing else.`;
+      return must + ' ' + (LS.get('ttsStyle') || `Clear, natural, standard ${L}, like a calm language teacher pronouncing for a learner. Neutral and warm, not theatrical.`);
+    };
     async function hash(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].slice(0, 16).map((x) => x.toString(16).padStart(2, '0')).join(''); }
     async function clip(item) {
       const voice = item.voice && TTS_VOICES.includes(item.voice) ? item.voice : 'marin';
