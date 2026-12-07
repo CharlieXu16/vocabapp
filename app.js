@@ -2969,7 +2969,6 @@ function notePopover(sp, sticky) {
     h('blockquote', { class: 'q' }, n.text.length > 160 ? n.text.slice(0, 159) + '…' : n.text),
     ta,
     h('div', { class: 'nprow' },
-      w?.dataset.l ? h('button', { class: 'ghost small', onclick: () => { pop.remove(); openLookup(w.dataset.l, w); } }, 'Look up') : null,
       h('button', { class: 'ghost small', onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => x.id !== id)); pop.remove(); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); } }, 'Delete'),
       h('button', { class: 'primary small', onclick: () => { save(); pop.remove(); } }, 'Save')));
   if (sticky) pop.dataset.sticky = '1';
