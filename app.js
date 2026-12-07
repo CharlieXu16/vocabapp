@@ -2827,7 +2827,7 @@ function selPopover(flow, custom) {
     h('button', { onclick: () => { copyText(text); sel.removeAllRanges(); pop.remove(); } }, 'Copy'),
     h('button', { onclick: () => translateSel(text, pop) }, 'Translate'),
     h('button', { onclick: () => add('') }, 'Highlight'),
-    h('button', { onclick: () => { const ta = h('textarea', { rows: 4, class: 'search', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
+    h('button', { onclick: () => { const ta = h('textarea', { rows: 8, class: 'ctext', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
     h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up')));
   document.body.append(pop);
   pop.place = () => {
@@ -2962,7 +2962,7 @@ function notePopover(sp, sticky) {
   old?.remove();
   const n = notesOf(v.bookId).find((x) => x.id === id); if (!n) return;
   const r = sp.getBoundingClientRect();
-  const ta = h('textarea', { rows: 3, class: 'search', placeholder: 'Comment' }); ta.value = n.c || '';
+  const ta = h('textarea', { rows: 6, class: 'ctext', placeholder: 'Comment' }); ta.value = n.c || '';
   const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); };
   const w = sp.closest('.w') || (sp.classList.contains('w') ? sp : null);
   const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${r.bottom + 8}px` },
