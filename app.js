@@ -2936,7 +2936,7 @@ function customSelect(v, stage, pages, flow) {
       if (word) { word.classList.add('cspress'); timer = setTimeout(() => { if (start?.live && !start.sel) { start.sel = true; word.classList.remove('cspress'); paint(false); } }, 550); }
       else paint(false);
       try { pages.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    }, 480);
+    }, 300);
   });
   pages.addEventListener('pointermove', (e) => {
     if (!start || e.pointerId !== start.id) return;
