@@ -2965,7 +2965,7 @@ function notePopover(sp, sticky) {
   const ta = h('textarea', { rows: 3, class: 'search', placeholder: 'Comment' }); ta.value = n.c || '';
   const save = () => { const items = notesOf(v.bookId).map((x) => (x.id === id ? { ...x, c: ta.value.trim() } : x)); saveNotes(v.bookId, items); paintNotes(document.querySelector('.flow'), v.bookId, v.ch); };
   const w = sp.closest('.w') || (sp.classList.contains('w') ? sp : null);
-  const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${Math.min(innerHeight - 220, r.bottom + 8)}px` },
+  const pop = h('div', { class: 'notepop', 'data-id': id, style: `left:${Math.min(innerWidth - 340, Math.max(8, r.left - 20))}px;top:${r.bottom + 8}px` },
     h('blockquote', { class: 'q' }, n.text.length > 160 ? n.text.slice(0, 159) + '…' : n.text),
     ta,
     h('div', { class: 'nprow' },
@@ -2975,6 +2975,15 @@ function notePopover(sp, sticky) {
   if (sticky) pop.dataset.sticky = '1';
   ta.addEventListener('focus', () => { pop.dataset.sticky = '1'; });
   document.body.append(pop);
+  // below the highlight when it fits, otherwise above it; stays inside what the keyboard leaves visible
+  const place = () => {
+    if (!pop.isConnected) { visualViewport?.removeEventListener('resize', place); return; }
+    const vv = window.visualViewport, top0 = vv ? vv.offsetTop : 0, bot = top0 + (vv ? vv.height : innerHeight) - 12, H = pop.offsetHeight;
+    let y = r.bottom + 8;
+    if (y + H > bot) y = r.top - H - 8;
+    pop.style.top = Math.max(top0 + 8, Math.min(y, bot - H)) + 'px';
+  };
+  place(); window.visualViewport?.addEventListener('resize', place);
   const leave = (e) => { if (pop.dataset.sticky) return; if (!pop.contains(e.relatedTarget) && !e.relatedTarget?.closest?.(`[data-n="${id}"]`)) { pop.remove(); } };
   sp.addEventListener('mouseleave', leave, { once: true });
   pop.addEventListener('mouseleave', leave);
