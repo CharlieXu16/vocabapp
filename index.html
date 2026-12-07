@@ -431,7 +431,9 @@ button.danger:hover{opacity:1}
 .live{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
 .wmore{display:block;width:100%;margin:10px 0 18px;padding:10px;border:1px solid var(--line,#E3E3E3);border-radius:8px;background:transparent;font:inherit;font-size:13px;letter-spacing:.04em;cursor:pointer}
 @media (display-mode: standalone){.reader .pages,.reader.dual .pages{margin-top:calc(34px + env(safe-area-inset-top))}}
-.reader.cs .flow,.reader.cs .flow *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.reader.cs,.reader.cs *:not(textarea):not(input){-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.reader.cs .flow ::selection,.reader.cs .flow::selection{background:transparent;color:inherit}
+html.csread,html.csread body{-webkit-user-select:none;user-select:none}
 ::highlight(csel){background-color:rgba(60,120,255,.28)}
 .cshand{position:fixed;width:18px;z-index:44;touch-action:none}
 .cshand::before{content:'';position:absolute;left:8px;top:0;bottom:0;width:2px;background:#3C78FF}

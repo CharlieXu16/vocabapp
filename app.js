@@ -593,6 +593,7 @@ function goBack(fallback) {
 function render() {
   const v = S.view;
   trackNav(v);
+  if (v.name !== 'read') document.documentElement.classList.remove('csread');
   document.querySelectorAll('.cshand,.selpop').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
   if (v.name === 'home') return renderHome();
@@ -2831,7 +2832,10 @@ async function translateSel(text, pop) {
 }
 // iPad: our own word-by-word selection (the system text menu can't be turned off on the web, so system selection is off in the book)
 function customSelect(v, stage, pages, flow) {
-  stage.classList.add('cs');
+  stage.classList.add('cs'); document.documentElement.classList.add('csread');
+  // any system selection that still starts in the book (e.g. long-press on a gap) is dropped at once
+  const dropNative = () => { if (S.view !== v) { document.removeEventListener('selectionchange', dropNative); document.documentElement.classList.remove('csread'); return; } const sl = getSelection(); if (sl && !sl.isCollapsed && (stage.contains(sl.anchorNode) || sl.anchorNode === document.body || sl.anchorNode === document.documentElement) && !sl.anchorNode?.parentElement?.closest?.('.postit')) sl.removeAllRanges(); };
+  document.addEventListener('selectionchange', dropNative);
   const hl = (() => { try { return new Highlight(); } catch (_) { return null; } })();
   if (hl) CSS.highlights.set('csel', hl);
   let a = null, z = null, timer = 0, start = null, dragging = null, handles = [];
