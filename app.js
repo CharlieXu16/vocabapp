@@ -746,6 +746,96 @@ async function pickCover(bookId) {
   document.body.append(inp); inp.click();
 }
 
+// ---------- manual chapters: mark where each chapter starts while looking at the book's pages ----------
+const CH_HEAD = /^\s*((chap(itre|ter)?|capitolo|part(ie|e)?|livre|libro|book|act[eo]?|scene|scène)\b|[IVXLC]{1,7}\.?\s*$|\d{1,3}\.?\s*$)/i;
+function splitEditor(paras, starts0, title) {
+  return new Promise((resolve) => {
+    const starts = new Map(starts0.map((x) => [x.i, x.t || '']));
+    if (!starts.has(0)) starts.set(0, starts0[0]?.t || 'Chapter 1');
+    const rows = [];
+    const side = h('div', { class: 'spside' });
+    const flow = h('div', { class: 'spflow' });
+    const count = h('span', { class: 'mute small' });
+    const defTitle = (i) => { const t = (paras[i] || '').trim(); return t.length <= 80 ? t : `Chapter ${[...starts.keys()].filter((k) => k < i).length + 1}`; };
+    const drawSide = () => {
+      const ks = [...starts.keys()].sort((a, b) => a - b);
+      count.textContent = `${ks.length} chapters`;
+      side.replaceChildren(...ks.map((k, n) => h('button', { class: 'spch', onclick: () => rows[k].scrollIntoView({ block: 'start', behavior: 'smooth' }) }, h('span', { class: 'mute small' }, String(n + 1)), h('span', {}, starts.get(k) || '—'))));
+    };
+    const paint = (i) => {
+      const r = rows[i], on = starts.has(i);
+      r.classList.toggle('start', on);
+      r.querySelector('.sphead')?.remove();
+      if (on) {
+        const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
+        r.prepend(h('div', { class: 'sphead' }, inp, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': 'Remove chapter start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
+      }
+    };
+    paras.forEach((p, i) => {
+      const r = h('div', { class: 'sprow', onclick: (e) => { if (e.target.closest('input,button') || starts.has(i)) return; starts.set(i, defTitle(i)); paint(i); drawSide(); } },
+        h('p', { class: 'sptext' + (CH_HEAD.test(p) && p.length < 80 ? ' looks' : '') }, p.length > 420 ? p.slice(0, 420) + '…' : p));
+      rows.push(r); flow.append(r);
+    });
+    for (const k of starts.keys()) if (rows[k]) paint(k);
+    drawSide();
+    const auto = () => {
+      let n = 0;
+      paras.forEach((p, i) => { if (i && p.trim().length < 80 && CH_HEAD.test(p) && !starts.has(i)) { starts.set(i, p.trim()); paint(i); n++; } });
+      drawSide(); toast(n ? `${n} chapter starts found` : 'Nothing found');
+    };
+    const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || 'Chapters'), count),
+      h('div', { style: 'display:flex;gap:8px' }, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
+        h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim() }))); } }, 'Done'))),
+      h('div', { class: 'spbody' }, side, flow)]);
+    m.classList.add('splitm'); m.onclick = null;
+  });
+}
+const chaptersFromStarts = (paras, starts) => starts.map((st, n) => {
+  const end = n + 1 < starts.length ? starts[n + 1].i : paras.length;
+  const ps = paras.slice(st.i, end);
+  return { title: st.t || `Chapter ${n + 1}`, paras: ps, words: ps.reduce((a, p) => a + p.split(/\s+/).length, 0) };
+});
+// re-split a book that is already in the library; highlights move with their paragraphs
+async function editChapters(bookId) {
+  const b = S.books.get(bookId); if (!b) return;
+  toast('Loading chapters…');
+  const chs = await Promise.all(b.chapters.map((c) => getChapter(c.asset)));
+  const paras = [], startsOld = [], base = [];
+  chs.forEach((c, k) => { base.push(paras.length); startsOld.push({ i: paras.length, t: b.chapters[k].t }); paras.push(...(c.paras || [])); });
+  const starts = await splitEditor(paras, startsOld, b.title);
+  if (!starts) return;
+  const st = h('p', { class: 'mute' }, 'Analysing words…');
+  const m = modal([h('h2', {}, b.title), st]); m.onclick = null;
+  try {
+    if (b.lang && b.lang !== LANG) setLang(b.lang);
+    await loadLexicon();
+    const nch = chaptersFromStarts(paras, starts);
+    await sleep(30);
+    const a = analyseBook(nch, S.forms, S.lex, S.names, LANG);
+    const chapters = [];
+    for (let i = 0; i < nch.length; i++) {
+      st.textContent = `Saving chapter ${i + 1} / ${nch.length}…`;
+      const assetId = await putJson({ title: nch[i].title, paras: nch[i].paras, ...a.chapters[i] });
+      const summary = {};
+      for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
+      chapters.push({ t: nch[i].title.slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
+    }
+    const counts = await putJson(a.bookCount);
+    // global paragraph -> new chapter/paragraph
+    const where = (g) => { let k = 0; while (k + 1 < starts.length && starts[k + 1].i <= g) k++; return { ch: k, p: g - starts[k].i }; };
+    const notes = notesOf(bookId).map((n) => {
+      if (n.ref) return n;
+      const g1 = (base[n.ch] ?? 0) + n.p1, g2 = (base[n.ch] ?? 0) + n.p2, w1 = where(g1), w2 = where(g2);
+      return { ...n, ch: w1.ch, p1: w1.p, p2: w2.ch === w1.ch ? w2.p : w1.p, e: w2.ch === w1.ch ? n.e : 1e9, sp: 0 };
+    });
+    saveNotes(bookId, notes);
+    const pos = b.pos ? { ch: where(base[b.pos.ch] ?? 0).ch, sp: 0 } : null;
+    Object.assign(b, { chapters, counts, ...(pos ? { pos } : {}) });
+    queueWrite(bookId, { chapters, counts, ...(pos ? { pos } : {}) });
+    m.remove(); toast(`${chapters.length} chapters`); render();
+  } catch (e) { st.className = 'err'; st.textContent = 'Failed: ' + (e.message || e); m.append(h('button', { onclick: () => m.remove() }, 'Close')); }
+}
+
 // ---------- import ----------
 async function importEpub(file) {
   const status = h('p', { class: 'mute' }, 'Reading EPUB…');
@@ -764,12 +854,24 @@ async function importEpub(file) {
     const langSel = h('select', { class: 'langsel' }, Object.keys(LANGS).map((l) => { const o = h('option', { value: l }, LANGS[l].native); if (l === det) o.selected = true; return o; }));
     const langWarn = h('label', { class: 'setrow', style: 'margin:4px 0 8px' }, h('span', {}, 'Language'), langSel);
     const go1 = h('button', { class: 'primary' }, 'Import');
+    const splitBtn = h('button', {}, 'Split chapters…');
     m.querySelector('.sheet').replaceChildren(
       h('h2', {}, book.meta.title), h('p', { class: 'mute small' }, `${book.meta.author || ''} · ${book.chapters.length} chapters (${book.tocSource === 'toc' ? 'from TOC' : 'by file'})`),
       ...[langWarn, list,
-      h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), go1)].filter(Boolean));
+      h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), splitBtn, go1)].filter(Boolean));
+    let manual = null;
+    splitBtn.onclick = async () => {
+      const src = book.chapters.filter((_, i) => checks[i].checked);
+      const use = src.length ? src : book.chapters;
+      const paras = [], starts = [];
+      for (const c of use) { starts.push({ i: paras.length, t: c.title }); paras.push(...c.paras); }
+      const r = await splitEditor(paras, manual ? manual.starts : starts, book.meta.title);
+      if (!r) return;
+      manual = { paras, starts: r };
+      go1.onclick();
+    };
     go1.onclick = async () => {
-      const chosen = book.chapters.filter((_, i) => checks[i].checked);
+      const chosen = manual ? chaptersFromStarts(manual.paras, manual.starts) : book.chapters.filter((_, i) => checks[i].checked);
       if (!chosen.length) return;
       go1.disabled = true;
       const bl = langSel.value;
@@ -863,7 +965,7 @@ function renderBook(id) {
   const list = h('div', {});
   body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    moreMenu([['Rename', () => renameBook(id)], ['Names', () => go({ name: 'names', bookId: id })], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
+    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
