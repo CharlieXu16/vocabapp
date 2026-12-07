@@ -172,7 +172,7 @@ function applyDoc(id, data0) {
   if (!data0) return;
   const data = structuredClone(data0);
   if (id === 'profile') S.profile = { days: data.days || {}, settings: data.settings || {} };
-  else if (id.startsWith('book-')) { if (data.deleted) S.books.delete(id); else S.books.set(id, data); }
+  else if (id.startsWith('book-')) { if (data.deleted || !Array.isArray(data.chapters)) S.books.delete(id); else S.books.set(id, data); }
   else if (id.startsWith('notes-')) S.notes.set(id.slice(6), data.items || []);
   else if (id.startsWith('postits-')) { if (!S.postDirty?.has(id.slice(8))) (S.postits = S.postits || new Map()).set(id.slice(8), data.items || []); }
   else if (id.startsWith('ink-')) { if (!S.inkDirty?.has(id.slice(4))) S.ink.set(id.slice(4), data.s || []); }
@@ -2263,7 +2263,7 @@ async function importRefBook(bookId, file) {
     const asset = await putJson({ title: bk.meta.title, chapters: bk.chapters.map((c) => ({ t: (c.title || '').slice(0, 200), paras: c.paras })) });
     b.ref = { asset, title: (bk.meta.title || file.name).slice(0, 300), lang: bk.meta.lang || '', n: bk.chapters.length };
     b.refOn = true; b.refMap = {}; b.refSp = {};
-    queueWrite(bookId, { ref: b.ref, refOn: true, refMap: {}, refSp: {} }, true);
+    queueWrite(bookId, { ref: b.ref, refOn: true });
     m.remove(); toast('Reference book added'); render();
   } catch (e) {
     status.className = 'err'; status.textContent = 'Import failed: ' + (e.message || e);
@@ -2276,7 +2276,7 @@ function refRow(id) {
   if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { onclick: () => fi.click() }, '+ Add EPUB')));
   return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference', h('span', { class: 'mute small', style: 'margin-left:10px' }, b.ref.title)),
     h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, 'Replace'),
-      h('button', { onclick: () => { delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }, true); render(); } }, 'Remove')));
+      h('button', { onclick: () => { delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
 }
 
 // book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back

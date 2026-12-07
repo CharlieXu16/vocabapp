@@ -502,6 +502,7 @@
           for (const [lemma, e] of Object.entries(v.w || {})) if (!w[lemma] || (e?.u || 0) >= (w[lemma]?.u || 0)) w[lemma] = e;
           next = { ...cur, w };
         } else if (p.endsWith('/profile') && cur) next = deepMerge(v, cur);
+        else if (/\/book-[^/]+$/.test(p) && cur) next = { ...cur, ...v };
         docs.set(p, next); d.put(next, p); o.add({ path: p, op: 'set', data: next, t: Date.now() }); changed.push(p);
       }
       for (const [id, f] of Object.entries(json.files || {})) { b.put(b64ToBlob(f.data, f.type), id); bo.put(1, id); }
