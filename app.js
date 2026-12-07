@@ -804,6 +804,20 @@ async function importEpub(file) {
 }
 
 // deleting a book hides it everywhere (and on other devices); words you studied stay in your word list
+function renameBook(id) {
+  const b = S.books.get(id); if (!b) return;
+  const ti = h('input', { class: 'search', style: 'width:100%;margin:6px 0 12px', value: b.title || '' });
+  const au = h('input', { class: 'search', style: 'width:100%;margin:6px 0 4px', value: b.author || '' });
+  const ok = () => {
+    const title = ti.value.trim().slice(0, 300), author = au.value.trim().slice(0, 200);
+    if (!title) return ti.focus();
+    m.remove(); b.title = title; b.author = author; queueWrite(id, { title, author }); render();
+  };
+  ti.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok(); });
+  const m = modal([h('h2', {}, 'Rename'), h('div', { class: 'lbl' }, 'Title'), ti, h('div', { class: 'lbl' }, 'Author'), au,
+    h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: ok }, 'Save'))]);
+  setTimeout(() => { ti.focus(); ti.select(); }, 50);
+}
 function confirmDeleteBook(id) {
   const b = S.books.get(id); if (!b) return;
   const m = modal([h('h2', {}, 'Delete book?'), h('p', {}, b.title), h('p', { class: 'mute small' }, 'Your studied and sure words stay.'),
@@ -832,7 +846,8 @@ function renderBook(id) {
   body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
     h('button', { onclick: () => go({ name: 'names', bookId: id }) }, 'Names'),
-    h('button', { class: 'ghost danger', style: 'margin-left:auto', onclick: () => confirmDeleteBook(id) }, 'Delete book')), list);
+    h('button', { class: 'ghost', style: 'margin-left:auto', onclick: () => renameBook(id) }, 'Rename'),
+    h('button', { class: 'ghost danger', onclick: () => confirmDeleteBook(id) }, 'Delete book')), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
