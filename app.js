@@ -1873,7 +1873,7 @@ async function renderReader() {
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { const nb = { ...v }; return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
     const old = v.sp;
     v.sp += d;
-    if (d && turnMode() !== 'slide' && !v.noFlip) flipPage(pages, flow, old, v.sp, v.step, d);
+    if (d && turnMode() !== 'slide' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
     else flow.style.transition = v.noFlip ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
     redrawInk(); v.drawPostits?.();
@@ -2133,12 +2133,13 @@ function mountPostits(v, b, stage) {
 const ICON_DUAL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3 5.5c3-1 6-1 9 1v13c-3-2-6-2-9-1z"/><path d="M21 5.5c-3-1-6-1-9 1v13c3-2 6-2 9-1z"/></svg>';
 async function mountRef(v, b, row, stage) {
   const sel = h('select', { class: 'refsel', 'aria-label': 'Reference chapter' });
+  const runHead = h('span', { class: 'runhead' });
   const flow = h('div', { class: 'flow rflow' });
   const ink = h('canvas', { class: 'ink' });
   const pages = h('div', { class: 'pages rpg' }, flow, ink);
   const pgLabel = h('span', { class: 'pg' });
   const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page (reference)', () => turn(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page (reference)', () => turn(1)));
-  const pane = h('div', { class: 'rpane rref' }, h('div', { class: 'refhead' }, sel), pages, foot);
+  const pane = h('div', { class: 'rpane rref' }, h('label', { class: 'refhead' }, runHead, sel), pages, foot);
   row.append(pane);
   flow.append(h('p', { class: 'mute' }, 'Loading…'));
   let data;
@@ -2150,7 +2151,7 @@ async function mountRef(v, b, row, stage) {
   const st = { rch: Math.min(chs.length - 1, b.refMap?.[v.ch] ?? Math.min(v.ch, chs.length - 1)), sp: 0, step: 1, nsp: 1 };
   const style = () => { applyReadStyle(stage, flow); flow.lang = b.ref.lang || ''; flow.classList.remove('hlA', 'hlB', 'hlC'); };
   const show = (rch, sp) => {
-    st.rch = rch; sel.value = String(rch);
+    st.rch = rch; sel.value = String(rch); runHead.textContent = chs[rch].t || `${rch + 1}`;
     v.refKey = `${v.bookId}-ref-${rch}`;
     const c = chs[rch];
     flow.replaceChildren(h('h2', { class: 'rch' }, c.t || ''), ...(c.paras || []).filter((p, i) => !(i === 0 && p.trim().toLowerCase() === String(c.t || '').trim().toLowerCase())).map((p) => h('p', {}, p)));
@@ -2177,7 +2178,7 @@ async function mountRef(v, b, row, stage) {
     place(0);
   };
   const place = (d, old) => {
-    if (d && turnMode() !== 'slide') flipPage(pages, flow, old, st.sp, st.step, d);
+    if (d && turnMode() !== 'slide') turnAnim(pages, flow, old, st.sp, st.step, d);
     else flow.style.transition = d ? '' : 'none';
     flow.style.transform = `translateX(${-st.sp * st.step}px)`;
     pgLabel.textContent = `${st.sp + 1} / ${st.nsp}`;
@@ -2472,7 +2473,26 @@ function pageCurl(pages, flow, v, d, startX, startY) {
       } else tween(C, 220, end);
     },
     cancel: () => tween(C, 180, end),
+    // a click/key turn: the corner travels across on a gentle arc (a little stiff, not floppy); reverse plays it backwards
+    play: (reverse) => {
+      const target = two ? { x: 2 * spineX - C.x, y: C.y } : { x: -W, y: C.y };
+      const a = reverse ? target : C, b = reverse ? C : target, lift = (C.y > H / 2 ? -1 : 1) * H * 0.13;
+      const ms = 640, t0 = performance.now();
+      cancelAnimationFrame(raf);
+      const tick = (t) => {
+        const u = Math.min(1, (t - t0) / ms), e = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        place(a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e + lift * Math.sin(Math.PI * e));
+        if (u < 1) raf = requestAnimationFrame(tick); else requestAnimationFrame(end);
+      };
+      raf = requestAnimationFrame(tick);
+    },
   };
+}
+// page turn for taps, keys and the ‹ › buttons: the same paper curl as dragging, played by itself
+function turnAnim(pages, flow, oldSp, newSp, step, d) {
+  const fr = paperFrame(pages), two = fr.W >= 760;
+  if (d > 0 || two) pageCurl(pages, flow, { sp: oldSp, step }, d, d > 0 ? fr.W : 0, fr.H).play(false);
+  else pageCurl(pages, flow, { sp: newSp, step }, 1, fr.W, fr.H).play(true);
 }
 // ---------- read aloud: sentence by sentence from the current page ----------
 const ICON_ERASER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.2 3.8 20.2 7.8a1.5 1.5 0 0 1 0 2.1L11 19H6.5l-3-3a1.5 1.5 0 0 1 0-2.1L14.1 3.8a1.5 1.5 0 0 1 2.1 0z"/><path d="M9 8.5l6.5 6.5M11 19h9"/></svg>';
