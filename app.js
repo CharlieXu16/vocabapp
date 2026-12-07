@@ -957,7 +957,7 @@ function renderStudy() {
   // head: word, ipa, pills
   const head = h('div', { class: 'panel head' },
     h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' },
-      h('span', { class: `pill lv lv${e.g}` }, (e.lv || 'Off-list') + (lx.est ? ' EST' : '')),
+      h('span', { class: `pill lv hdr lv${e.g}` }, (e.lv || 'Off-list') + (lx.est ? ' EST' : '')),
       st === 'L' ? h('span', { class: 'pill' }, 'Seen') : h('span', { class: 'pill' }, 'NEW'),
       h('span', { class: 'pill' }, `${e.c}× chapter · ${v.counts[lemma] || e.c}× book`)),
     h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
@@ -1568,7 +1568,7 @@ function renderReview() {
   wrap.append(h('div', { class: 'small mute', style: 'margin-bottom:10px' }, `${v.i + 1} / ${total}`));
   const head = h('div', { class: 'rvhead' },
     h('div', {},
-      h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv lv${e.lv[0]}` }, e.lv) : null),
+      h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv hdr lv${e.lv[0]}` }, e.lv) : null),
       h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
       h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()))),
     h('button', { class: 'suresm', onclick: reviewSure }, 'SURE'));
@@ -1695,7 +1695,7 @@ function renderWordPage() {
   const lv = lx.lv || S.words.get(lemma)?.lv;
   const ctx = { pos: lx.p?.[0], level: lv };
   const head = h('div', { class: 'panel head' },
-    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW')),
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv hdr lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW')),
     h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
     h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())));
   const set = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`); refreshUndo(); render(); };
@@ -1896,6 +1896,7 @@ async function renderReader() {
     v.sp = Math.min(v.sp || 0, v.nsp - 1);
     const dpr = window.devicePixelRatio || 1;
     ink.width = pages.clientWidth * dpr; ink.height = pages.clientHeight * dpr;
+    noteBoxes(flow);
     turn(0);
   };
   const turn = (d) => {
@@ -2783,7 +2784,7 @@ function openLookup(lemma, el) {
   const panel = h('aside', { class: `lookup th-${rbg()}`, 'data-l': lemma },
     h('div', { class: 'lkbody' },
     h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => panel.remove() }, '×'),
-    h('div', { class: 'tags' }, e.lv || lx.lv ? h('span', { class: `pill lv lv${(e.lv || lx.lv)[0]}` }, (e.lv || lx.lv) + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'), h('span', { class: 'pill' }, st === 'L' ? 'Seen' : st === 'S' ? 'Sure' : 'NEW')),
+    h('div', { class: 'tags' }, e.lv || lx.lv ? h('span', { class: `pill lv hdr lv${(e.lv || lx.lv)[0]}` }, (e.lv || lx.lv) + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'), h('span', { class: 'pill' }, st === 'L' ? 'Seen' : st === 'S' ? 'Sure' : 'NEW')),
     h('div', { class: 'word lkw' }, lemma),
     h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', 'aria-label': 'Play word', onclick: () => speak(lemma) }, waveIcon())),
     h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx, 2)),
@@ -2952,6 +2953,28 @@ function paintNotes(flow, bookId, chIdx) {
       }
     }
   }
+  noteBoxes(flow);
+}
+// highlight fill drawn per line (one box per line, rounded only at the line's two ends) behind the text
+function noteBoxes(flow) {
+  for (const el of flow.querySelectorAll('.hlbox')) el.remove();
+  const fr = flow.getBoundingClientRect();
+  if (!fr.width) return;
+  const groups = new Map();
+  for (const sp of flow.querySelectorAll('span[data-n]')) { const id = sp.dataset.n; if (!groups.has(id)) groups.set(id, []); groups.get(id).push(sp); }
+  const frag = document.createDocumentFragment();
+  for (const [, sps] of groups) {
+    const r = new Range(); r.setStartBefore(sps[0]); r.setEndAfter(sps[sps.length - 1]);
+    const lines = [];
+    for (const q of r.getClientRects()) {
+      if (q.width < 1 || q.height < 1) continue;
+      const L = lines.find((x) => Math.abs(x.top - q.top) < 4 && q.left <= x.right + 24 && q.right >= x.left - 24);
+      if (L) { L.left = Math.min(L.left, q.left); L.right = Math.max(L.right, q.right); L.top = Math.min(L.top, q.top); L.bottom = Math.max(L.bottom, q.bottom); }
+      else lines.push({ left: q.left, right: q.right, top: q.top, bottom: q.bottom });
+    }
+    for (const L of lines) frag.append(h('div', { class: 'hlbox', style: `left:${(L.left - fr.left - 2).toFixed(1)}px;top:${(L.top - fr.top).toFixed(1)}px;width:${(L.right - L.left + 4).toFixed(1)}px;height:${(L.bottom - L.top).toFixed(1)}px` }));
+  }
+  flow.append(frag);
 }
 function notePopover(sp, sticky) {
   const v = S.view;
