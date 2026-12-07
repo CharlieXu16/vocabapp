@@ -595,7 +595,7 @@ function render() {
   trackNav(v);
   if (v.name !== 'read') document.documentElement.classList.remove('csread');
   { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, (v.name === 'study' || v.name === 'review') && t === k); }
-  document.querySelectorAll('.cshand,.selpop').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
+  document.querySelectorAll(v.name === 'read' ? '.cshand,.selpop' : '.cshand,.selpop,.chcover').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
   if (v.name === 'home') return renderHome();
   if (v.name === 'book') return renderBook(v.id);
@@ -1480,6 +1480,15 @@ function renderSettings() {
     sec('AI',
       ...aiRows,
       row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
+      (() => {
+        const ta = h('textarea', { class: 'search', rows: 9, style: 'width:100%;font:13px/1.5 Raleway,sans-serif;margin-top:6px' });
+        ta.value = trPrompt();
+        const save = () => { const x = ta.value.trim(); saveSettings({ trPrompt: x && x !== TR_PROMPT ? x : null }); };
+        ta.addEventListener('change', save);
+        return h('div', { class: 'setrow', style: 'display:block' },
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('span', {}, 'Translate prompt'), h('button', { onclick: () => { ta.value = TR_PROMPT; saveSettings({ trPrompt: null }); toast('Prompt reset'); } }, 'Reset')),
+          ta);
+      })(),
       row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })())),
     ...enabledLangs().map(dictSection),
     sec('Dictionaries', row('English dictionary', sw((st.dictEn ?? st.enzh) !== false, (x) => saveSettings({ dictEn: x }))), row('Chinese dictionary', sw((st.dictZh ?? st.enzh) !== false, (x) => saveSettings({ dictZh: x })))),
@@ -1892,7 +1901,7 @@ async function renderReader() {
   const turn = (d) => {
     v.clearSel?.();
     const nsp = v.nsp || 1;
-    const chTurn = () => { S.chTurn = turnMode() !== 'slide' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now() } : null; };
+    const chTurn = () => { S.chTurn = turnMode() !== 'slide' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
     if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return openReader(v.bookId, v.ch + 1, 0); } return; }
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
     const old = v.sp;
@@ -1901,7 +1910,7 @@ async function renderReader() {
     else flow.style.transition = v.noFlip || !d ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
     // arriving from the previous/next chapter: the old page turns over onto this one, like any other page
-    if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) requestAnimationFrame(() => { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { /* no animation */ } }); }
+    if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { o.cover?.remove(); } } else o.cover?.remove(); }
     redrawInk(); v.drawPostits?.();
     pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
     clearTimeout(v.posT);
@@ -2575,8 +2584,20 @@ function turnAnim(pages, flow, oldSp, newSp, step, d) {
   if (d > 0 || two) pageCurl(pages, flow, { sp: oldSp, step }, d, d > 0 ? fr.W : 0, fr.H, true).play(false);
   else pageCurl(pages, flow, { sp: newSp, step }, 1, fr.W, fr.H).play(true);
 }
+function chapterCover(pages, flow, v) {
+  try {
+    const fr = paperFrame(pages), cs = getComputedStyle(fr.stage), r = fr.stage.getBoundingClientRect();
+    const vars = ['--rbg', '--rfg', '--rhA', '--rhB', '--rhC', '--rnote'].map((k) => `${k}:${cs.getPropertyValue(k)}`).join(';');
+    const box = h('div', { class: 'chcover', style: `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;z-index:30;pointer-events:none;overflow:hidden;${vars};background:var(--rbg);color:var(--rfg)` });
+    box.append(paperRegion(fr, flow, v.sp, v.step, 0, fr.SW));
+    document.body.append(box);
+    setTimeout(() => box.remove(), 4000);
+    return box;
+  } catch (e) { return null; }
+}
 function chapterTurnAnim(pages, flow, v, o) {
   const fr = paperFrame(pages), two = fr.W >= 760;
+  requestAnimationFrame(() => o.cover?.remove());
   if (o.d > 0 || two) pageCurl(pages, flow, { sp: o.sp, step: o.step }, o.d, o.d > 0 ? fr.W : 0, fr.H, true, { front: [o.flow, o.sp, o.step], back: [flow, v.sp, v.step] }).play(false);
   else pageCurl(pages, flow, { sp: v.sp, step: v.step }, 1, fr.W, fr.H, false, { front: [flow, v.sp, v.step], under: [o.flow, o.sp, o.step] }).play(true);
 }
@@ -2817,6 +2838,13 @@ function selPopover(flow, custom) {
   };
   pop.place();
 }
+const TR_PROMPT = `You help a Chinese reader understand a {lang} book. For the text below, reply in Simplified Chinese, plain text, no Markdown, in this layout:
+译文：a natural, faithful translation
+结构：how the sentence is built (main clause, subordinate clauses, what each pronoun or relative word refers to), one or two short lines
+语法：the tenses, moods and forms that matter here (e.g. passé simple, subjonctif, gerundio, present perfect) with why they are used, short bullet lines starting with "· "
+表达：idioms, fixed phrases or tricky words, if any (omit this line if none)
+Keep it brief and concrete; quote the original words you explain.`;
+const trPrompt = () => settings().trPrompt || TR_PROMPT;
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); }
   catch (_) { const ta = h('textarea', { style: 'position:fixed;top:-100px;opacity:0' }); ta.value = text; document.body.append(ta); ta.select(); try { document.execCommand('copy'); } catch (e) { /* ignore */ } ta.remove(); }
@@ -2827,21 +2855,14 @@ async function translateSel(text, pop) {
   const box = h('div', { class: 'seltr' }, '…');
   pop.append(box); pop.place?.();
   const t = text.slice(0, 1500), src = LANGS[LANG]?.name || LANG;
-  const key = 'tr2:' + LANG + ':' + t;
+  const key = 'tr3:' + LANG + ':' + trPrompt() + ':' + t;
   try {
     S.trCache = S.trCache || new Map();
     let out = S.trCache.get(key);
     if (!out) {
       const f = await window.claude.use('sample');
       if (!f) throw new Error('Add an AI key in Settings');
-      const r = await f(`You help a Chinese reader understand a ${src} book. For the text below, reply in Simplified Chinese, plain text, no Markdown, in this layout:
-译文：a natural, faithful translation
-结构：how the sentence is built (main clause, subordinate clauses, what each pronoun or relative word refers to), one or two short lines
-语法：the tenses, moods and forms that matter here (e.g. passé simple, subjonctif, gerundio, present perfect) with why they are used, short bullet lines starting with "· "
-表达：idioms, fixed phrases or tricky words, if any (omit this line if none)
-Keep it brief and concrete; quote the original words you explain.
-
-${t}`);
+      const r = await f(trPrompt().replace(/\{lang\}/g, src) + `\n\n${t}`);
       out = (r.text || '').trim(); S.trCache.set(key, out);
     }
     box.textContent = out || '—';
@@ -2865,13 +2886,17 @@ function customSelect(v, stage, pages, flow) {
     const r = new Range(); r.setStart(p.firstChild || p, 0); r.setEnd(q.firstChild || q, (q.firstChild || q).textContent.length); return r;
   };
   const clear = () => {
-    a = z = null; S.csel = null; hl?.clear(); handles.forEach((x) => x.remove()); handles = [];
+    a = z = null; S.csel = null; hl?.clear(); for (const el of flow.querySelectorAll('span.csel')) el.classList.remove('csel'); handles.forEach((x) => x.remove()); handles = [];
     document.querySelector('.selpop')?.remove(); stage.classList.remove('csel');
   };
   v.clearSel = clear;
   const paint = (withPop) => {
     if (!a) return;
-    const r = range(); S.csel = r; hl?.clear(); hl?.add(r); stage.classList.add('csel');
+    const r = range(); S.csel = r; hl?.clear(); stage.classList.add('csel');
+    for (const el of flow.querySelectorAll('span.csel')) el.classList.remove('csel');
+    { let p = a, q = z; if (p.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_PRECEDING) [p, q] = [q, p];
+      const all = [...flow.querySelectorAll('span[data-o]')], i0 = all.indexOf(p), i1 = all.indexOf(q);
+      for (let i = i0; i >= 0 && i <= i1; i++) all[i].classList.add('csel'); }
     const rs = r.getClientRects(); if (!rs.length) return;
     const f = rs[0], l = rs[rs.length - 1];
     if (!handles.length) handles = ['s', 'e'].map((k) => { const el = h('div', { class: 'cshand ' + k }); el.addEventListener('pointerdown', (e) => grab(e, k, el)); document.body.append(el); return el; });
