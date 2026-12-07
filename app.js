@@ -552,7 +552,7 @@ function topBar(title, back, extra, withUndo) {
     back ? h('button', { class: 'ghost icon', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
     h('div', { class: 'title' }, title),
     extra || null, undo,
-    S.view.name === 'settings' ? null : gearBtn());
+    S.view.name === 'home' ? gearBtn() : null);
 }
 const ICON_UNDO = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
 const ICON_PREV = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
