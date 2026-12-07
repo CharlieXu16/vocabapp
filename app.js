@@ -957,7 +957,7 @@ function renderStudy() {
       h('span', { class: `pill lv lv${e.g}` }, (e.lv || 'Off-list') + (lx.est ? ' EST' : '')),
       st === 'L' ? h('span', { class: 'pill' }, 'Seen') : h('span', { class: 'pill' }, 'NEW'),
       h('span', { class: 'pill' }, `${e.c}× chapter · ${v.counts[lemma] || e.c}× book`)),
-    h('div', { class: 'word', lang: LANG }, lemma),
+    h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
     h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())),
     h('div', { class: 'small mute', style: 'margin-top:8px' }, 'Forms: ' + Object.keys(e.f).join(', ')));
 
@@ -1032,7 +1032,7 @@ function markLemma(s, lemma) {
 }
 function exampleRow(fr, en, zh, lemma) {
   return h('div', { class: 'exrow' },
-    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr), 'aria-label': 'Play sentence' }, waveIcon()), h('span', {}, markLemma(fr, lemma))),
+    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr), 'aria-label': 'Play sentence' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(fr) }, markLemma(fr, lemma))),
     (() => { const st = settings(); const t = [st.exEn !== false ? en : '', st.exZh !== false ? zh : ''].filter(Boolean); return t.length ? h('p', { class: 'extr small mute' }, t.join('  ·  ')) : null; })());
 }
 function exampleBlock(lemma, ctx, max = 3) {
@@ -1556,7 +1556,7 @@ function renderReview() {
   const head = h('div', { class: 'rvhead' },
     h('div', {},
       h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv lv${e.lv[0]}` }, e.lv) : null),
-      h('div', { class: 'word' }, lemma),
+      h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
       h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()))),
     h('button', { class: 'suresm', onclick: reviewSure }, 'SURE'));
   const card = h('div', { class: 'panel rvcard' }, head);
@@ -1683,7 +1683,7 @@ function renderWordPage() {
   const ctx = { pos: lx.p?.[0], level: lv };
   const head = h('div', { class: 'panel head' },
     h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW')),
-    h('div', { class: 'word', lang: LANG }, lemma),
+    h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
     h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())));
   const set = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`); refreshUndo(); render(); };
   const wrap = h('div', { class: 'wrap fixed', style: 'padding-top:16px' },
@@ -2038,7 +2038,7 @@ async function renderReader() {
   // notes: hover (mouse) or tap shows the note, editable
   flow.addEventListener('mouseover', (ev) => { const sp = ev.target.closest?.('[data-n]'); if (sp && !hasSel()) notePopover(sp, false); });
   // long-press selection -> popover
-  document.onselectionchange = () => { if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
+  document.onselectionchange = () => { const sl = getSelection(); stage.classList.toggle('sel', !!sl && !sl.isCollapsed && flow.contains(sl.anchorNode)); if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
 }
 // ---------- smooth handwriting: every pen sample the screen saw (coalesced), drawn as curves through midpoints ----------
 // the stroke being written is redrawn whole on its own layer each frame (clean edges), with the pen's predicted next points to cut lag
