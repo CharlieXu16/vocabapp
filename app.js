@@ -2039,7 +2039,7 @@ async function renderReader() {
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st < 800 && !hasSel()) turn(dx < 0 ? 1 : -1);
   });
   pages.addEventListener('click', (e) => {
-    if (hasSel() || Date.now() - (v.lastPen || 0) < 600 || Date.now() - curlEnd < 400 || Date.now() - (v.csEnd || 0) < 450) return;
+    if (hasSel() || Date.now() - (v.lastPen || 0) < 600 || Date.now() - curlEnd < 400 || Date.now() - (v.csEnd || 0) < 450 || Date.now() - (v.noteTap || 0) < 700) return;
     const w = e.target.closest('.w');
     const ns = e.target.closest('[data-n]');
     if (ns) return notePopover(ns, true);
@@ -2054,7 +2054,7 @@ async function renderReader() {
     else if (['ArrowLeft', 'PageUp'].includes(ev.key)) { ev.preventDefault(); turn(-1); }
   };
   // notes: hover (mouse) or tap shows the note, editable
-  flow.addEventListener('mouseover', (ev) => { const sp = ev.target.closest?.('[data-n]'); if (sp && !hasSel()) notePopover(sp, false); });
+  flow.addEventListener('mouseover', (ev) => { if (TOUCH_DEV) return; const sp = ev.target.closest?.('[data-n]'); if (sp && !hasSel()) notePopover(sp, false); });
   // long-press selection -> popover
   if (TOUCH_DEV) customSelect(v, stage, pages, flow);
   document.onselectionchange = () => { const sl = getSelection(); stage.classList.toggle('sel', !!sl && !sl.isCollapsed && flow.contains(sl.anchorNode)); if (stage.classList.contains('pen')) { const sel = getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); return; } clearTimeout(v.selT); v.selT = setTimeout(() => selPopover(flow), 350); };
@@ -2827,7 +2827,11 @@ function selPopover(flow, custom) {
   const pop = h('div', { class: 'selpop' }, h('div', { class: 'selrow' },
     h('button', { onclick: () => { copyText(text); sel.removeAllRanges(); pop.remove(); } }, 'Copy'),
     h('button', { onclick: () => translateSel(text, pop) }, 'Translate'),
-    h('button', { onclick: () => add('') }, 'Highlight'),
+    (() => {
+      const ids = [...new Set([...flow.querySelectorAll('span[data-n]')].filter((x) => range.intersectsNode(x)).map((x) => x.dataset.n))];
+      if (!ids.length) return h('button', { onclick: () => add('') }, 'Highlight');
+      return h('button', { onclick: () => { saveNotes(v.bookId, notesOf(v.bookId).filter((x) => !ids.includes(x.id))); sel.removeAllRanges(); pop.remove(); paintNotes(flow, v.bookId, v.ch); } }, 'Remove');
+    })(),
     h('button', { onclick: () => { const ta = h('textarea', { rows: 8, class: 'ctext', style: 'width:100%' }); const m = modal([h('h2', {}, 'Comment'), h('blockquote', { class: 'q' }, text.slice(0, 300)), ta, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { m.remove(); add(ta.value.trim()); } }, 'Save'))]); setTimeout(() => ta.focus(), 50); pop.remove(); } }, 'Comment'),
     h('button', { onclick: () => { const w = (range.startContainer.parentElement || range.startContainer).closest?.('.w') || flow.querySelector('.w'); const words = wordsOf(text); const hit = words[0] && S.forms ? lookup(words[0].t, S.forms) : null; pop.remove(); sel.removeAllRanges(); openLookup(hit?.lemma || (words[0]?.t || text).toLowerCase(), w); } }, 'Look up')));
   document.body.append(pop);
@@ -2878,7 +2882,7 @@ function customSelect(v, stage, pages, flow) {
   document.addEventListener('selectionchange', dropNative);
   const hl = (() => { try { return new Highlight(); } catch (_) { return null; } })();
   if (hl) CSS.highlights.set('csel', hl);
-  let a = null, z = null, timer = 0, start = null, dragging = null, handles = [];
+  let a = null, z = null, timer = 0, start = null, dragging = null, handles = [], tap0 = null;
   const tokAt = (x, y) => { const el = document.elementFromPoint(x, y); const t = el?.closest?.('span[data-o]'); return t && flow.contains(t) ? t : null; };
   const range = () => {
     let p = a, q = z;
@@ -2921,6 +2925,7 @@ function customSelect(v, stage, pages, flow) {
     if (e.pointerType !== 'touch') return;
     if (S.csel) { if (!e.target.closest?.('.selpop,.cshand')) { clear(); v.csEnd = Date.now(); } return; }
     const t = e.target.closest?.('span[data-o]'); if (!t || !flow.contains(t)) return;
+    tap0 = { x: e.clientX, y: e.clientY, t: Date.now(), el: t };
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
     clearTimeout(timer);
     timer = setTimeout(() => {
@@ -2934,7 +2939,14 @@ function customSelect(v, stage, pages, flow) {
     if (start.live) { e.preventDefault(); const t = tokAt(e.clientX, e.clientY); if (t && t !== z) { z = t; paint(false); } return; }
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) { clearTimeout(timer); start = null; }
   });
-  const end = (e) => { clearTimeout(timer); if (start?.live) { v.csEnd = Date.now(); paint(true); } start = null; };
+  const end = (e) => {
+    clearTimeout(timer);
+    if (start?.live) { v.csEnd = Date.now(); paint(true); }
+    else if (e.type === 'pointerup' && tap0 && Date.now() - tap0.t < 500 && Math.hypot(e.clientX - tap0.x, e.clientY - tap0.y) < 10) {
+      const ns = tap0.el.closest('[data-n]'); if (ns) { v.noteTap = Date.now(); notePopover(ns, true); }
+    }
+    start = null; tap0 = null;
+  };
   pages.addEventListener('pointerup', end); pages.addEventListener('pointercancel', end);
   pages.addEventListener('contextmenu', (e) => e.preventDefault());
 }
