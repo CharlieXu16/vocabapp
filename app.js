@@ -2049,6 +2049,13 @@ function renderSettings() {
       sec('Auto-play',
         row('Word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
         row('Example sentences', snap('autoExN', 3, autoExN(), ['0', '1', '2', 'All']))),
+      window.VA?.ttsCache ? (() => {
+        // AI voice clips kept on this device (auto-trimmed past 300 MB, least recently heard first)
+        const fmt = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB');
+        const size = h('span', { class: 'small mute' }, fmt(VA.ttsCache.size()));
+        const btn = h('button', { onclick: () => { const m = modal([h('h2', {}, 'Clear voice cache?'), h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' }, h('button', { onclick: () => m.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: async () => { m.remove(); await VA.ttsCache.clear(); size.textContent = fmt(0); toast('Voice cache cleared'); } }, 'Clear'))]); } }, 'Clear');
+        return sec('Voice cache', row('Saved voice clips', h('span', { style: 'display:flex;gap:12px;align-items:center' }, size, btn)));
+      })() : null,
       sec('Voices',
         S.tts ? row('AI voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); } }, ttsVoices().map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice && st.ttsVoice !== 'device' ? st.ttsVoice : '') === val) o.selected = true; return o; })); return s2; })()) : null,
         S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'ctext', rows: 3, placeholder: 'Calm teacher, standard accent…', style: 'font-size:13px', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'AI voice style'), i); })() : null,

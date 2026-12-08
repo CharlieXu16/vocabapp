@@ -212,6 +212,28 @@
   }
 
   // ---------- AI voice (OpenAI speech with the person's own OpenAI key) ----------
+  // voice clips cache (Cache Storage 'va-tts'): index in localStorage {key: [bytes, lastUsed]}; past 300 MB the least recently heard clips go
+  const ttsIdx = (() => {
+    const CAP = 300 * 1024 * 1024, LOW = 260 * 1024 * 1024;
+    let m = null, saveT = 0;
+    const load = () => { if (!m) { try { m = JSON.parse(localStorage.getItem('ttsIdx') || '{}') || {}; } catch (e) { m = {}; } } return m; };
+    const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem('ttsIdx', JSON.stringify(m)); } catch (e) { /* full */ } }, 800); };
+    const total = () => Object.values(load()).reduce((a, x) => a + (x[0] || 0), 0);
+    async function trim() {
+      if (total() <= CAP) return;
+      const c = await caches.open('va-tts').catch(() => null); if (!c) return;
+      const old = Object.entries(m).sort((a, b) => a[1][1] - b[1][1]);
+      let t = total();
+      for (const [k, x] of old) { if (t <= LOW) break; await c.delete(k).catch(() => {}); delete m[k]; t -= x[0] || 0; }
+      save();
+    }
+    return {
+      add(k, bytes) { load()[k] = [bytes, Date.now()]; save(); trim(); },
+      touch(k) { const x = load()[k]; if (x) { x[1] = Date.now(); save(); } else { m[k] = [50000, Date.now()]; save(); } },
+      total,
+      async clear() { await caches.delete('va-tts').catch(() => {}); m = {}; try { localStorage.removeItem('ttsIdx'); } catch (e) { /* ignore */ } },
+    };
+  })();
   // Same shape as the artifact's tts capability: speak(text | [{text,id}], opts) resolves when done; add, stop, pause, resume, onState, onLine.
   // Every clip is cached on this device, so a word or sentence is only paid for once.
   const TTS_VOICES = ['marin', 'cedar', 'coral', 'sage', 'nova', 'shimmer', 'alloy', 'ash', 'ballad', 'echo', 'fable', 'onyx', 'verse'];
@@ -240,7 +262,7 @@
       const k = 'https://tts.local/' + await hash([model(), voice, instructions, item.text].join('\u0001'));
       const c = await caches.open('va-tts').catch(() => null);
       const hit = c && await c.match(k);
-      if (hit) return hit.blob();
+      if (hit) { ttsIdx.touch(k); return hit.blob(); }
       const key = AI.key('openai');
       if (!key) throw err('not_granted', 'Add an OpenAI key in Settings → AI');
       const r = await fetch('https://api.openai.com/v1/audio/speech', {
@@ -249,7 +271,7 @@
       });
       if (!r.ok) { const j = await r.json().catch(() => ({})); throw err('tts_' + r.status, j.error?.message || `Voice failed (${r.status})`); }
       const b = await r.blob();
-      if (c) c.put(k, new Response(b, { headers: { 'content-type': 'audio/mpeg' } })).catch(() => {});
+      if (c) c.put(k, new Response(b, { headers: { 'content-type': 'audio/mpeg' } })).then(() => ttsIdx.add(k, b.size)).catch(() => {});
       return b;
     }
     const norm = (x) => (Array.isArray(x) ? x : [x]).filter(Boolean).map((it) => (typeof it === 'string' ? { text: it } : it)).filter((it) => it.text && String(it.text).trim());
@@ -523,6 +545,7 @@
   window.claude = { use: (name) => Promise.resolve(name === 'tts' ? (AI.key('openai') ? tts : null) : name in caps ? caps[name] : null) };
   window.VA = {
     standalone: true,
+    ttsCache: { size: () => ttsIdx.total(), clear: () => ttsIdx.clear() },
     sync: Sync,
     exportAll, importAll,
     ai: AI,
