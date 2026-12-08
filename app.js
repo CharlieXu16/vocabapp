@@ -1162,8 +1162,8 @@ function renderBook(id) {
         h('h1', {}, b.title))));
   const list = h('div', {});
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
-    b.kind === 'poems' ? poemModeSeg(id, b) : null,
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
+    b.kind === 'poems' ? poemModeSeg(id, b) : null,
     studyBySeg(id, b),
     moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
@@ -2290,7 +2290,7 @@ async function renderReader() {
   // pagination
   const layout = () => {
     // reach the very bottom of the screen (under the home bar), not a few pixels short
-    { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); const full = Math.max(innerHeight, document.documentElement.clientHeight, window.visualViewport?.height || 0); stage.style.height = `max(${Math.max(300, full - top)}px, calc(100lvh - ${top}px))`; }
+    { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); const full = Math.max(innerHeight, document.documentElement.clientHeight, window.visualViewport?.height || 0); stage.style.height = Math.max(300, full - top) + 'px'; }
     // every device lays a page out at the same size (the smallest page that fits all your devices), so pages and handwriting match
     const { W, H, two, gap } = sharedPage(pages, v.poem ? 'poem' : v.dual ? 'dual' : 'book', true);
     flow.style.right = 'auto'; flow.style.width = W + 'px';
@@ -3577,7 +3577,7 @@ function bookNotesRow(bookId) {
   const items = notesOf(bookId);
   const nc = items.filter((n) => n.c).length;
   const row = h('div', { class: 'notesrow' },
-    h('button', { class: 'nrhead', onclick: () => go({ name: 'notes', bookId, f: 'all' }) }, h('b', {}, 'Notes'), h('span', { class: 'mute' }, (() => { const xs = notebookItems().filter((x) => x.bookId === bookId), ik = xs.filter((x) => x.kind === 'ink').length, pk = xs.length - ik; return [`${items.length} highlights`, `${nc} comments`, ik ? `${ik} handwriting` : '', pk ? `${pk} post-its` : ''].filter(Boolean).join(' · '); })()), h('span', {}, 'View all →')));
+    h('button', { class: 'nrhead', onclick: () => go({ name: 'notes', bookId, f: 'all' }) }, h('b', {}, 'Notes'), h('span', { class: 'mute nrcounts' }, (() => { const xs = notebookItems().filter((x) => x.bookId === bookId), ik = xs.filter((x) => x.kind === 'ink').length, pk = xs.length - ik; return [`${items.length} highlights`, `${nc} comments`, ik ? `${ik} handwriting` : '', pk ? `${pk} post-its` : ''].filter(Boolean).flatMap((t, i) => [i ? h('span', { class: 'nrsep' }, ' · ') : null, h('span', { class: 'nw' }, t)]).filter(Boolean); })()), h('span', { class: 'nw nrall' }, 'View all →')));
   const recent = items.slice().sort((a, b) => b.t - a.t).slice(0, 3);
   for (const n of recent) row.append(noteCard(bookId, n, true));
   return row;
