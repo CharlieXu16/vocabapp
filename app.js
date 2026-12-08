@@ -649,11 +649,8 @@ function pageAnim(from, view, old, wasBack, shrink) {
   else if (back) { kf = [{ transform: 'translateX(-26%)', opacity: 0.55, offset: 0 }, { transform: 'translateX(1.6%)', opacity: 1, offset: 0.68 }, { transform: 'translateX(-0.4%)', opacity: 1, offset: 0.86 }, { transform: 'none', opacity: 1, offset: 1 }]; dur = 380; }
   else if (r) {
     // grow out of the card or button that was tapped (transform + opacity only, so the GPU does it)
-    const a = $app.getBoundingClientRect(), W = a.width;
-    const ox = (r.left + r.width / 2) - a.left, oy = (r.top + r.height / 2) - a.top;
-    const s0 = Math.max(0.35, Math.min(0.9, r.width / W)).toFixed(3);
-    kf = [{ transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.2, borderRadius: '22px' }, { transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1, borderRadius: '0px' }];
-    dur = 320;
+    kf = cardFrames(r);
+    dur = 400;
     // while it grows, the new page is one screen-sized card (small layer for the GPU, rounded corners, full height even if the page is short)
     $app.classList.add('opening');
     setTimeout(() => $app.classList.remove('opening'), dur + 20);
@@ -667,17 +664,24 @@ function pageAnim(from, view, old, wasBack, shrink) {
     }
   } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
-  try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => { if (view.name === 'read') dispatchEvent(new Event('resize')); }; } catch (e) { /* ignore */ }
+  try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : r ? 'cubic-bezier(.32,.72,0,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => { if (view.name === 'read') dispatchEvent(new Event('resize')); }; } catch (e) { /* ignore */ }
+}
+// one screen-sized card moving between the tapped card's exact box and the full screen: scale + clip only, no fading
+function cardFrames(r, from) {
+  const W = innerWidth, H = innerHeight, s = Math.max(0.05, r.width / W);
+  const small = { transformOrigin: '0 0', transform: `translate(${r.left.toFixed(1)}px,${r.top.toFixed(1)}px) scale(${s.toFixed(4)})`, clipPath: `inset(0px 0px ${Math.max(0, H - r.height / s).toFixed(1)}px 0px round ${(14 / s).toFixed(1)}px)` };
+  const full = { transformOrigin: '0 0', transform: 'translate(0px,0px) scale(1)', clipPath: 'inset(0px 0px 0px 0px round 0px)' };
+  return [from || small, full];
 }
 // the page being left shrinks back into the card it grew out of; the page underneath is already in place
 function shrinkBack(layer, r, drag) {
   document.body.append(layer);
   const W = innerWidth, H = innerHeight;
-  const s1 = Math.max(0.3, Math.min(0.9, r.width / W)), ox = r.left + r.width / 2, oy = r.top + r.height / 2;
-  const start = drag ? { transform: `translateX(${drag.x}px) scale(${drag.s})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '18px', opacity: 1 } : { transform: 'none', transformOrigin: `${ox}px ${oy}px`, borderRadius: '0px', opacity: 1 };
-  const kf = [start, { transform: `translate(${ox - W / 2}px,${oy - H / 2}px) scale(${s1})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '24px', opacity: 0.9, offset: 0.8 }, { transform: `translate(${ox - W / 2}px,${oy - H / 2}px) scale(${s1 * 0.96})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '24px', opacity: 0 }];
-  try { layer.animate(kf, { duration: 320, easing: 'cubic-bezier(.3,.7,.2,1)', fill: 'forwards' }).onfinish = () => layer.remove(); } catch (e) { layer.remove(); }
-  setTimeout(() => layer.remove(), 600);
+  const [small, full] = cardFrames(r);
+  // after a swipe the card starts from where the finger left it
+  const start = drag ? { transformOrigin: '0 0', transform: `translate(${(drag.x + W / 2 * (1 - drag.s)).toFixed(1)}px,${(H / 2 * (1 - drag.s)).toFixed(1)}px) scale(${drag.s})`, clipPath: 'inset(0px 0px 0px 0px round 18px)' } : full;
+  try { layer.animate([start, small], { duration: 400, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }).onfinish = () => layer.remove(); } catch (e) { layer.remove(); }
+  setTimeout(() => layer.remove(), 700);
 }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }

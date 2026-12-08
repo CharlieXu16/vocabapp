@@ -778,7 +778,7 @@ button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);bo
   .booktools .bkleft:empty{display:none}
 }
 /* v60: page shrinking back into its card; floating word panel with a grab handle; study buttons side by side */
-.zoomback{position:fixed;inset:0;z-index:30;overflow:hidden;background:var(--bg);pointer-events:none;box-shadow:0 10px 40px rgba(0,0,0,.18);will-change:transform,opacity}
+.zoomback{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:30;overflow:hidden;background:var(--bg);pointer-events:none;will-change:transform}
 .lookup{top:max(10px,env(safe-area-inset-top));bottom:max(10px,env(safe-area-inset-bottom));right:10px;border-radius:18px;box-shadow:0 12px 48px rgba(0,0,0,.18),0 0 0 1px var(--line)}
 .lookup.left{left:10px;right:auto;border-radius:18px;box-shadow:0 12px 48px rgba(0,0,0,.18),0 0 0 1px var(--line)}
 .lookup.top,.lookup.bottom{left:10px;right:10px;border-radius:18px}
@@ -840,7 +840,7 @@ button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);bo
 .orditem>span{flex:1}
 .orditem button{width:32px;height:32px;min-height:32px;padding:0;font-size:15px}
 /* v61 opening card */
-#app.opening{position:fixed;top:0;left:0;right:0;height:100vh;height:100dvh;overflow:hidden;z-index:2;background:var(--bg);will-change:transform,opacity;contain:paint;box-shadow:0 10px 40px rgba(0,0,0,.14)}
+#app.opening{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;overflow:hidden;z-index:2;background:var(--bg);will-change:transform;contain:paint}
 .zoomback{contain:paint}
 </style>
 
