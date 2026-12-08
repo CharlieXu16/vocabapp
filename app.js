@@ -108,6 +108,7 @@ const userCol = () => S.db.collection('data/users/' + S.uid);
 const writeQueues = new Map();
 // Merge patches per document and write one at a time.
 function queueWrite(docId, patch, whole) {
+  S.rev = (S.rev || 0) + 1;
   let q = writeQueues.get(docId);
   if (!q) { q = { patch: null, whole: false, running: false }; writeQueues.set(docId, q); }
   q.patch = whole ? patch : deepMerge(q.patch || {}, patch);
@@ -181,6 +182,7 @@ async function initDb() {
 }
 function applyDoc(id, data0) {
   if (!data0) return;
+  S.rev = (S.rev || 0) + 1;
   const data = structuredClone(data0);
   if (id === 'profile') S.profile = { days: data.days || {}, settings: data.settings || {} };
   else if (id.startsWith('book-')) { if (data.deleted || !Array.isArray(data.chapters)) S.books.delete(id); else S.books.set(id, data); }
@@ -569,12 +571,13 @@ function toast(msg, action) {
 function topBar(title, back, extra, withUndo) {
   const undo = withUndo ? iconBtn(ICON_UNDO, 'Undo', undoLast, { disabled: !S.undo.length }) : null;
   return h('div', { class: 'top' },
-    back ? h('button', { class: 'ghost icon backbtn', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
+    back ? iconBtn(ICON_CHEV_BACK, 'Back', () => goBack(back), { class: 'ghost icon backbtn' }) : null,
     h('div', { class: 'title' }, title),
     extra || null, undo,
     searchBtn(),
     S.view.name !== 'settings' ? gearBtn() : null);
 }
+const ICON_CHEV_BACK = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
 const ICON_UNDO = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
 const ICON_PREV = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
 const ICON_NEXT = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
@@ -592,7 +595,21 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name, old = S.view; old._y = window.scrollY || 0; const back = !!view._back; if (!back) snapPage(S.view); S.view = view; render(); if (back && view._y) keepScroll(view, view._y); else window.scrollTo(0, 0); pageAnim(from, view, old, back); }
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick();
+  const from = S.view.name, old = S.view; old._y = window.scrollY || 0; const back = !!view._back;
+  // going back to a page that opened by zooming out of a card: the page you leave shrinks back into that card
+  let shrink = null;
+  if (back && old._zoom && from !== 'read') { shrink = h('div', { class: 'zoomback', 'aria-hidden': 'true' }); const inner = h('div', { class: $app.className }); inner.append(...$app.childNodes); inner.style.transform = `translateY(${-old._y}px)`; shrink.append(inner); }
+  if (!back) snapPage(S.view);
+  const sn = back ? view._snap : null;
+  // the page you return to comes back exactly as you left it (same nodes) unless its data changed meanwhile
+  if (sn && sn.rev === (S.rev || 0) && view.name !== 'read') view._reuse = sn;
+  else if (back && sn) $app.style.minHeight = sn.H + 'px';
+  S.view = view; render();
+  if (back && view._y) { window.scrollTo(0, view._y); keepScroll(view, view._y); } else window.scrollTo(0, 0);
+  if (sn?.scr && view._snap === sn) for (const [el, l, t] of sn.scr) if (el.isConnected) { el.scrollLeft = l; el.scrollTop = t; }
+  if (back) { view._snap = null; setTimeout(() => { $app.style.minHeight = ''; }, 1500); }
+  pageAnim(from, view, old, back, shrink); }
 // Back returns to the same spot on the page; parts that load a moment later (chapter cards) are waited for
 function keepScroll(view, y) {
   const t0 = Date.now();
@@ -607,18 +624,25 @@ function keepScroll(view, y) {
 // a still picture (DOM copy) of the page being left, shown underneath while swiping back to it
 function snapPage(v) {
   if (!v || v.name === 'read') { if (v) v._snap = null; return; }
-  try { const node = document.createElement('div'); node.className = $app.className; node.append(...$app.childNodes); v._snap = { node, y: window.scrollY || 0 }; } catch (e) { v._snap = null; }
+  try {
+    const scr = []; for (const el of $app.querySelectorAll('*')) if (el.scrollTop || el.scrollLeft) scr.push([el, el.scrollLeft, el.scrollTop]);
+    const y = window.scrollY || 0, H = $app.scrollHeight; // read before the nodes leave the page
+    const node = document.createElement('div'); node.className = $app.className; node.append(...$app.childNodes);
+    v._snap = { node, y, scr, rev: S.rev || 0, H };
+  } catch (e) { v._snap = null; }
   const withSnap = navHist.filter((x) => x._snap); if (withSnap.length > 8) withSnap[0]._snap = null;
 }
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
 const lastTap = { t: 0, r: null };
 addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }, true);
-function pageAnim(from, view, old, wasBack) {
+function pageAnim(from, view, old, wasBack, shrink) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (shrink) { shrinkBack(shrink, old._zoom, view._swiped ? old._drag : null); view._swiped = false; old._drag = null; return; }
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
   const back = wasBack ?? !!view._back;
   if (view._swiped) { view._swiped = false; return; } // the swipe already moved it into place
   const r = !back && Date.now() - lastTap.t < 700 ? lastTap.r : null;
+  if (!back) view._zoom = r && view.name !== 'read' ? r : null;
   let kf, dur = back ? 260 : 300;
   if (view.name === 'read') { kf = [{ opacity: 0 }, { opacity: 1 }]; dur = 220; }
   // Back: the previous page slides in and settles with a small spring
@@ -643,6 +667,16 @@ function pageAnim(from, view, old, wasBack) {
   } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
   try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+}
+// the page being left shrinks back into the card it grew out of; the page underneath is already in place
+function shrinkBack(layer, r, drag) {
+  document.body.append(layer);
+  const W = innerWidth, H = innerHeight;
+  const s1 = Math.max(0.3, Math.min(0.9, r.width / W)), ox = r.left + r.width / 2, oy = r.top + r.height / 2;
+  const start = drag ? { transform: `translateX(${drag.x}px) scale(${drag.s})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '18px', opacity: 1 } : { transform: 'none', transformOrigin: `${ox}px ${oy}px`, borderRadius: '0px', opacity: 1 };
+  const kf = [start, { transform: `translate(${ox - W / 2}px,${oy - H / 2}px) scale(${s1})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '24px', opacity: 0.9, offset: 0.8 }, { transform: `translate(${ox - W / 2}px,${oy - H / 2}px) scale(${s1 * 0.96})`, transformOrigin: `${W / 2}px ${H / 2}px`, borderRadius: '24px', opacity: 0 }];
+  try { layer.animate(kf, { duration: 320, easing: 'cubic-bezier(.3,.7,.2,1)', fill: 'forwards' }).onfinish = () => layer.remove(); } catch (e) { layer.remove(); }
+  setTimeout(() => layer.remove(), 600);
 }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
@@ -678,6 +712,7 @@ function render() {
   { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, v.name !== 'read' && t === k); }
   document.querySelectorAll(v.name === 'read' ? '.cshand,.selpop,.moremenu' : '.cshand,.selpop,.chcover,.moremenu').forEach((x) => x.remove()); S.csel = null; try { CSS.highlights?.get('csel')?.clear(); } catch (_) { /* ignore */ }
   $app.replaceChildren();
+  if (v._reuse) { const sn = v._reuse; v._reuse = null; $app.append(...sn.node.childNodes); sn.node.style.transform = ''; return; }
   if (v.name === 'home') return renderHome();
   if (v.name === 'book') return renderBook(v.id);
   if (v.name === 'study') return renderStudy();
@@ -782,11 +817,12 @@ function renderHome() {
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
     homeSteps(all.filter(([, b]) => b.kind !== 'poems' || b.mode === 'study')),
+    ...homeOrder().flatMap((key) => key === 'stats' ? [
     h('div', { class: 'stats' },
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
       h('div', { class: 'stat' }, h('span', { class: 'small mute' }, 'Today'), h('b', {}, fmtTime(todaySecs())))),
-    timeCharts(),
+    settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
       h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
@@ -798,9 +834,10 @@ function renderHome() {
         h('span', { class: 'bt' }, b.title),
         h('span', { class: 'small mute', style: 'margin-bottom:8px' }, `${done} / ${total} chapters`),
         h('span', { class: 'bar' }, h('i', { style: `width:${total ? (100 * done) / total : 0}%` })));
-    })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet')),
-    poemShelf()));
+    })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet'))] : [poemShelf()])));
 }
+// home sections in the order chosen in Settings (time stats, Library, Florilège)
+function homeOrder() { const d = ['stats', 'books', 'poems'], o = (settings().homeOrder || []).filter((k) => d.includes(k)); return [...o, ...d.filter((k) => !o.includes(k))]; }
 
 // ---------- home shelves: two rows, swipe sideways for more, or open the whole shelf ----------
 function shelfToggle(key) {
@@ -824,10 +861,12 @@ function shelfGrid(key, minW, gap, cards) {
     g.dataset.on = 1;
     const W = g.getBoundingClientRect().width, cols = Math.max(1, Math.floor((W + gap) / (minW + gap)));
     // folded: two rows showing cols + a half cover, so the next one peeks in; open: one more cover per row
-    const many = cards.length > (cols + 1) * 2, open = !!S.shelfOpen?.[key];
+    const rows = settings().shelfRows === 1 ? 1 : 2;
+    const many = cards.length > (cols + 1) * rows, open = !!S.shelfOpen?.[key];
     const tog = document.querySelector(`.shelftog[data-shelf="${key}"]`);
     if (tog) { tog.hidden = !many; tog.textContent = open ? 'Less' : `All · ${cards.length}`; }
     g.classList.toggle('rows2', many && !open);
+    g.style.gridTemplateRows = many && !open ? `repeat(${rows},auto)` : '';
     g.style.gridAutoColumns = many && !open ? `${((W - gap * cols) / (cols + 0.5)).toFixed(2)}px` : '';
     g.style.gridTemplateColumns = many && !open ? '' : `repeat(${cols + 1},minmax(0,1fr))`;
   };
@@ -1209,7 +1248,8 @@ function confirmDeleteBook(id) {
 const countsCache = new Map();
 async function openBook(id) {
   const b = S.books.get(id);
-  if (b) { b.opened = Date.now(); queueWrite(id, { opened: b.opened }); setLang(b.lang || 'fr'); }
+  // the shelf you leave stays as it was when you come back, so this bookkeeping does not count as a change
+  if (b) { const rv = S.rev; b.opened = Date.now(); queueWrite(id, { opened: b.opened }); S.rev = rv; setLang(b.lang || 'fr'); }
   go({ name: 'book', id });
 }
 function renderBook(id) {
@@ -1843,8 +1883,19 @@ function renderSettings() {
   const PANES = {
     general: () => [
       sec('Languages', ...langRows,
-        row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })()),
         row('Interface language', (() => { const s2 = h('select', { onchange: () => { saveSettings({ uiLang: s2.value }); applyUiLang(); } }, [['en', 'English'], ['fr', 'Français'], ['it', 'Italiano'], ['auto', 'Learning language']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.uiLang || 'en') === val) o.selected = true; return o; })); return s2; })())),
+      sec('Home',
+        row('Time charts', sw(st.homeCharts !== false, (on) => saveSettings({ homeCharts: on }))),
+        row('Home order', (() => {
+          const names = { stats: 'Time', books: 'Library', poems: 'Florilège' };
+          const box = h('span', { class: 'ordlist' });
+          const draw = () => { const o = homeOrder(); box.replaceChildren(...o.map((k, i) => h('span', { class: 'orditem' }, h('span', {}, names[k]),
+            h('button', { class: 'ghost icon small', 'aria-label': 'Move up', disabled: i === 0, onclick: () => { const n = o.slice(); [n[i - 1], n[i]] = [n[i], n[i - 1]]; saveSettings({ homeOrder: n }); draw(); } }, '↑'),
+            h('button', { class: 'ghost icon small', 'aria-label': 'Move down', disabled: i === o.length - 1, onclick: () => { const n = o.slice(); [n[i + 1], n[i]] = [n[i], n[i + 1]]; saveSettings({ homeOrder: n }); draw(); } }, '↓')))); };
+          draw(); return box;
+        })()),
+        row('Shelf rows', (() => { const s2 = h('select', { onchange: () => saveSettings({ shelfRows: +s2.value }) }, [[1, '1'], [2, '2']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfRows === 1 ? 1 : 2) === val) o.selected = true; return o; })); return s2; })()),
+        row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })())),
       sec('Appearance',
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
       row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
@@ -1926,7 +1977,7 @@ function renderSettings() {
   if (cl && cl !== LANG && enabledLangs().includes(cl)) setLang(cl, true);
   S.ready = true;
   window.__vaReady = true;
-  window.__va = { go, S, setLang , setTouch: (x) => { TOUCH_DEV = x; } };
+  window.__va = { go, S, setLang, lookupWord, setTouch: (x) => { TOUCH_DEV = x; } };
   render();
   loadLexicon().then(() => migratePoems()).catch((e) => console.warn(e));
 })();
@@ -2276,7 +2327,7 @@ async function renderReader() {
   v.poem = isPoemRead(b);
   v.dual = !v.poem && !!(b.ref && b.refOn);
   const postBtn = iconBtn(ICON_POST, 'Add post-it', () => v.addPostit?.(), { class: 'ghost icon' });
-  const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow'));
+  const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow') || document.querySelector('.reader .flow'));
   const dualBtn = b.ref && !v.poem ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
@@ -2465,6 +2516,41 @@ async function renderReader() {
   pages.addEventListener('pointerdown', (e) => { v.ptr = e.pointerType; if (e.pointerType === 'pen') v.lastPen = Date.now(); }, true);
   requestAnimationFrame(layout);
   const ro = new ResizeObserver(() => layout()); ro.observe(pages); ro.observe(pages.parentElement); v.ro = ro;
+  // pull the page down with a finger to bookmark it (or remove the bookmark)
+  {
+    let pl = null;
+    const PULL = 80;
+    const tip = () => { let t = stage.querySelector(':scope .pulltip'); if (!t) { t = h('div', { class: 'pulltip' }, h('i'), h('span')); pages.parentElement.append(t); } return t; };
+    stage.addEventListener('pointerdown', (e) => {
+      pl = null;
+      if (e.pointerType !== 'touch' || !v.bmkToggle || e.target.closest?.('button,input,select,textarea,.rpop,.rref,.rnote,.postit,.cshand')) return;
+      pl = { x: e.clientX, y: e.clientY, id: e.pointerId, on: false, dy: 0 };
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!pl || e.pointerId !== pl.id) return;
+      const dx = e.clientX - pl.x, dy = e.clientY - pl.y;
+      if (!pl.on) {
+        if (dy < -8 || Math.abs(dx) > 14 || curl || hasSel()) { pl = null; return; }
+        if (dy > 14 && Math.abs(dx) < dy * 0.6) { pl.on = true; pages.style.transition = 'none'; const t = tip(); t.querySelector('span').textContent = v.bmkOn() ? 'Remove bookmark' : 'Bookmark'; t.style.left = `${pages.offsetLeft + pages.offsetWidth - 34}px`; t.classList.add('show'); }
+        else return;
+      }
+      e.preventDefault();
+      pl.dy = Math.max(0, dy - 14);
+      const k = Math.min(1, pl.dy / PULL), off = pl.dy < PULL ? pl.dy * 0.45 : PULL * 0.45 + (pl.dy - PULL) * 0.12;
+      pages.style.transform = `translateY(${off.toFixed(1)}px)`;
+      const t = tip(); t.style.setProperty('--k', k.toFixed(3)); t.classList.toggle('ready', k >= 1);
+    });
+    const done = (e, cancel) => {
+      if (!pl || e.pointerId !== pl.id) { return; }
+      const was = pl; pl = null; if (!was.on) return;
+      pages.style.transition = 'transform .32s cubic-bezier(.2,.9,.3,1.2)'; pages.style.transform = '';
+      setTimeout(() => { pages.style.transition = ''; }, 340);
+      const t = tip(); t.classList.remove('show', 'ready');
+      if (!cancel && was.dy >= PULL) v.bmkToggle();
+    };
+    stage.addEventListener('pointerup', (e) => done(e, false));
+    stage.addEventListener('pointercancel', (e) => done(e, true));
+  }
   // finger-only page turns (swipe); a pen never turns pages
   let sx = null, sy = 0, st = 0, curl = null, curlD = 0, curlAt = null, lastX = 0, lastT = 0, vel = 0, curlEnd = 0;
   stage.addEventListener('pointerdown', (e) => {
@@ -2950,7 +3036,7 @@ let swiping = false;
 // touch screens: swipe right from the left edge = Back, the page follows the finger (the reader keeps its own page swipes)
 (() => {
   let sx = null, sy = 0, t0 = 0, dx = 0, drag = false, under = null;
-  const reset = () => { $app.style.transform = ''; $app.style.boxShadow = ''; $app.style.transition = ''; $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; under?.remove(); under = null; };
+  const reset = () => { $app.style.minHeight = ''; $app.style.transformOrigin = ''; $app.style.borderRadius = ''; $app.style.transform = ''; $app.style.boxShadow = ''; $app.style.transition = ''; $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; under?.remove(); under = null; };
   // the page you are going back to sits underneath and slides in with the finger
   const showUnder = () => {
     const prev = navHist[navHist.length - 1], sn = prev?._snap; if (!sn) return;
@@ -2970,9 +3056,15 @@ let swiping = false;
     if (!drag && Math.abs(t.clientY - sy) > 30 && dx < 20) { sx = null; return; }
     if (LK.el?.isConnected) return;
     if (!drag && dx > 8) { drag = true; showUnder(); }
-    if (drag) {
+    if (drag && S.view._zoom) {
+      // a page that zoomed open shrinks as you pull it, ready to fly back into its card
+      const p = Math.min(1, dx / innerWidth), sc = 1 - 0.22 * p;
+      $app.style.transition = 'none'; $app.style.transformOrigin = `50% ${scrollY + innerHeight / 2}px`; $app.style.transform = `translateX(${(dx * 0.35).toFixed(1)}px) scale(${sc.toFixed(4)})`; $app.style.boxShadow = '0 10px 40px rgba(0,0,0,.18)'; $app.style.background = 'var(--bg)'; $app.style.minHeight = '100vh'; $app.style.borderRadius = `${Math.round(18 * p * 3) > 18 ? 18 : Math.round(18 * p * 3)}px`;
+      S.view._drag = { x: +(dx * 0.35).toFixed(1), s: +sc.toFixed(4) };
+    } else if (drag) {
       $app.style.transition = 'none'; $app.style.transform = `translateX(${dx}px)`; $app.style.boxShadow = '-12px 0 30px rgba(0,0,0,.12)';
-      if (under) { under.style.transition = 'none'; under.style.transform = `translateX(${(-0.28 * (innerWidth - dx)).toFixed(1)}px)`; under.style.opacity = String(0.55 + 0.45 * dx / innerWidth); }
+      if (under && S.view._zoom) { under.style.transition = 'none'; under.style.opacity = '1'; }
+      else if (under) { under.style.transition = 'none'; under.style.transform = `translateX(${(-0.28 * (innerWidth - dx)).toFixed(1)}px)`; under.style.opacity = String(0.55 + 0.45 * dx / innerWidth); }
     }
   }, { passive: true });
   const end = () => {
@@ -2981,13 +3073,15 @@ let swiping = false;
     if (LK.el?.isConnected) { if (dx > 70 || fast) popLookup?.(); return; }
     if (!drag) return;
     const back = document.querySelector('.top > button.backbtn');
-    if ((dx > innerWidth * 0.33 || fast) && back) {
+    if ((dx > innerWidth * 0.33 || fast) && back && S.view._zoom) {
+      swiping = true; back.click(); swiping = false; reset();
+    } else if ((dx > innerWidth * 0.33 || fast) && back) {
       $app.style.transition = 'transform .18s ease-out'; $app.style.transform = `translateX(${innerWidth}px)`;
       if (under) { under.style.transition = 'transform .18s ease-out, opacity .18s'; under.style.transform = 'none'; under.style.opacity = '1'; }
       setTimeout(() => { swiping = true; back.click(); swiping = false; reset(); }, 175);
     } else {
-      $app.style.transition = 'transform .2s ease-out'; $app.style.transform = 'translateX(0)';
-      if (under) { under.style.transition = 'transform .2s ease-out'; under.style.transform = `translateX(${-0.28 * innerWidth}px)`; }
+      $app.style.transition = 'transform .2s ease-out, border-radius .2s'; $app.style.transform = S.view._zoom ? 'translateX(0) scale(1)' : 'translateX(0)'; $app.style.borderRadius = '0px'; S.view._drag = null;
+      if (under && S.view._zoom) { under.style.transition = 'opacity .2s'; under.style.opacity = '0'; } else if (under) { under.style.transition = 'transform .2s ease-out'; under.style.transform = `translateX(${-0.28 * innerWidth}px)`; }
       setTimeout(reset, 220);
     }
   };
@@ -4171,7 +4265,7 @@ function firstParaOnSpread(flow, v) {
   return null;
 }
 function bookmarkBtn(v, b, flowOf) {
-  const btn = iconBtn(ICON_BMK, 'Bookmark this page', () => {
+  const toggle = () => {
     const marks = b.marks || [];
     const i = marks.findIndex((m) => m.ch === v.ch && m.sp === (v.sp || 0));
     if (i >= 0) { marks.splice(i, 1); toast('Bookmark removed'); }
@@ -4182,9 +4276,21 @@ function bookmarkBtn(v, b, flowOf) {
     }
     b.marks = marks; queueWrite(v.bookId, { marks });
     sync();
-  }, { class: 'ghost icon bmk' });
-  const sync = () => btn.classList.toggle('on', (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0)));
-  v.bmkSync = sync;
+  };
+  // touch screens: pull the page down to bookmark it (no button); computers keep the button
+  const btn = TOUCH_DEV ? null : iconBtn(ICON_BMK, 'Bookmark this page', toggle, { class: 'ghost icon bmk' });
+  const sync = () => {
+    const on = (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0));
+    btn?.classList.toggle('on', on);
+    // a small ribbon in the page's top-right corner marks a bookmarked page
+    const pages = flowOf()?.parentElement, pane = pages?.parentElement; if (!pane) return;
+    let rib = pane.querySelector(':scope > .rmark');
+    if (!rib) { rib = h('div', { class: 'rmark', 'aria-hidden': 'true' }); pane.append(rib); }
+    rib.style.left = `${pages.offsetLeft + pages.offsetWidth - 34}px`;
+    rib.classList.toggle('on', on);
+  };
+  v.bmkSync = sync; v.bmkToggle = toggle;
+  v.bmkOn = () => (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0));
   return btn;
 }
 function bookmarksRow(id) {
@@ -4255,7 +4361,7 @@ function drawPoemPanel(ent, back) {
   const sel = h('select', { class: 'pvsel', 'aria-label': 'Poem' }, (b.chapters || []).map((c, i) => { const o = h('option', { value: i }, c.t || `${i + 1}`); if (i === P.ch) o.selected = true; return o; }));
   const prev = LK.stack.length > 1 ? LK.stack[LK.stack.length - 2] : null;
   const body = h('div', { class: 'lkbody lkable' },
-    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: closeLookup }, '×'),
+    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => closeLookup(true) }, '×'),
     h('div', { class: 'tags' }, prev ? h('button', { class: 'ghost lkback small', onclick: popLookup }, '‹ ' + (prev.lemma || b.title)) : null, h('span', { class: 'small mute' }, b.author || '')),
     h('h2', { class: 'pvtitle' }, b.title), sel, text);
   const load = async (ci, focus) => {
@@ -4272,7 +4378,7 @@ function drawPoemPanel(ent, back) {
     } catch (e) { text.replaceChildren(h('p', { class: 'err' }, 'Not on this device yet')); }
   };
   sel.onchange = () => { P.ch = +sel.value; P.pi = -1; load(P.ch, false); body.scrollTop = 0; };
-  panel.replaceChildren(body, h('div', { class: 'actions one lkact1' }, h('button', { class: 'primary', onclick: () => { closeLookup(); go({ name: 'read', bookId: P.bookId, ch: P.ch, sp: 0, findP: P.pi >= 0 ? P.pi : null }); } }, 'Open')));
+  panel.replaceChildren(lkGrip(panel), body, h('div', { class: 'actions one lkact1' }, h('button', { class: 'primary', onclick: () => { closeLookup(); go({ name: 'read', bookId: P.bookId, ch: P.ch, sp: 0, findP: P.pi >= 0 ? P.pi : null }); } }, 'Open')));
   if (!panel.isConnected) document.body.append(panel);
   LK.el = panel;
   load(P.ch, P.pi >= 0);
@@ -4296,8 +4402,38 @@ function lookupWord(lemma, o = {}) {
   }
   drawLookup(!inPanel);
 }
-function closeLookup() { document.querySelectorAll('aside.lookup').forEach((x) => x.remove()); LK.el = null; LK.stack = []; }
-function popLookup() { if (LK.stack.length > 1) { LK.stack.pop(); drawLookup(false, true); } else closeLookup(); }
+function closeLookup(anim) {
+  const els = [...document.querySelectorAll('aside.lookup')]; LK.el = null; LK.stack = [];
+  for (const x of els) { if (anim && x.animate) lkOut(x); else x.remove(); }
+}
+function popLookup() { if (LK.stack.length > 1) { LK.stack.pop(); drawLookup(false, true); } else closeLookup(true); }
+// slide the panel away toward its own edge
+function lkOut(panel, from = 0) {
+  const side = ['left', 'top', 'bottom'].find((k) => panel.classList.contains(k)) || 'right';
+  const r = panel.getBoundingClientRect(), d = side === 'right' ? innerWidth - r.left : side === 'left' ? r.right : side === 'bottom' ? innerHeight - r.top : r.bottom;
+  const tf = (v) => (side === 'right' ? `translateX(${v}px)` : side === 'left' ? `translateX(${-v}px)` : side === 'bottom' ? `translateY(${v}px)` : `translateY(${-v}px)`);
+  panel.style.pointerEvents = 'none'; panel.style.animation = 'none';
+  try { panel.animate([{ transform: tf(from) }, { transform: tf(d + 20) }], { duration: 220, easing: 'cubic-bezier(.4,0,.8,.6)', fill: 'forwards' }).onfinish = () => panel.remove(); } catch (e) { panel.remove(); }
+  setTimeout(() => panel.remove(), 400);
+}
+// the handle on the panel's inner edge: drag it toward the screen edge to close
+function lkGrip(panel) {
+  const g = h('div', { class: 'lkgrab', 'aria-hidden': 'true' }, h('i'));
+  let st = null;
+  const axis = () => { const side = ['left', 'top', 'bottom'].find((k) => panel.classList.contains(k)) || 'right'; return side; };
+  const dist = (e) => { const side = axis(); const dx = e.clientX - st.x, dy = e.clientY - st.y; return Math.max(0, side === 'right' ? dx : side === 'left' ? -dx : side === 'bottom' ? dy : -dy); };
+  const tf = (v) => { const side = axis(); return side === 'right' ? `translateX(${v}px)` : side === 'left' ? `translateX(${-v}px)` : side === 'bottom' ? `translateY(${v}px)` : `translateY(${-v}px)`; };
+  g.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); st = { x: e.clientX, y: e.clientY, t: Date.now() }; g.setPointerCapture?.(e.pointerId); panel.style.animation = 'none'; panel.style.transition = 'none'; });
+  g.addEventListener('pointermove', (e) => { if (!st) return; panel.style.transform = tf(dist(e)); });
+  const up = (e) => {
+    if (!st) return; const d = dist(e), dt = Date.now() - st.t; st = null;
+    const r = panel.getBoundingClientRect(), size = ['left', 'right'].includes(axis()) ? r.width : r.height;
+    if (d > size * 0.25 || (d > 30 && dt < 250)) { LK.el = null; LK.stack = []; panel.style.transform = ''; lkOut(panel, d); }
+    else { panel.style.transition = 'transform .22s cubic-bezier(.2,.9,.3,1.15)'; panel.style.transform = 'none'; }
+  };
+  g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+  return g;
+}
 function openLookup(lemma, el) {
   const v = S.view;
   let sent = '';
@@ -4328,10 +4464,10 @@ function drawLookup(fresh, back) {
   panel.className = `lookup ${LK.side}` + (v.name === 'read' ? ` th-${rbg()}` : '');
   panel.dataset.l = lemma;
   const body = h('div', { class: 'lkbody lkable' },
-    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: closeLookup }, '×'),
+    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => closeLookup(true) }, '×'),
     ...wordHead(lemma, lx, tags, null, 'lkw'),
     ...(() => { const lay = wordLayout(); return wordColumn([...lay.L, ...lay.R], lemma, lx, ctx, lkPanel, true); })());
-  panel.replaceChildren(body, h('div', { class: 'actions lkact' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => act('L') }, 'STUDY')));
+  panel.replaceChildren(lkGrip(panel), body, h('div', { class: 'actions lkact' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => act('L') }, 'STUDY')));
   if (!panel.isConnected) document.body.append(panel);
   else if (!back) { panel.classList.remove('swap'); void panel.offsetWidth; panel.classList.add('swap'); }
   LK.el = panel;

@@ -777,6 +777,68 @@ button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);bo
   .booktools .bkright>button:not(.bkopen){width:44px;height:44px;min-height:44px}
   .booktools .bkleft:empty{display:none}
 }
+/* v60: page shrinking back into its card; floating word panel with a grab handle; study buttons side by side */
+.zoomback{position:fixed;inset:0;z-index:30;overflow:hidden;background:var(--bg);pointer-events:none;box-shadow:0 10px 40px rgba(0,0,0,.18);will-change:transform,opacity}
+.lookup{top:max(10px,env(safe-area-inset-top));bottom:max(10px,env(safe-area-inset-bottom));right:10px;border-radius:18px;box-shadow:0 12px 48px rgba(0,0,0,.18),0 0 0 1px var(--line)}
+.lookup.left{left:10px;right:auto;border-radius:18px;box-shadow:0 12px 48px rgba(0,0,0,.18),0 0 0 1px var(--line)}
+.lookup.top,.lookup.bottom{left:10px;right:10px;border-radius:18px}
+.lookup.bottom{bottom:max(10px,env(safe-area-inset-bottom));box-shadow:0 -6px 40px rgba(0,0,0,.16),0 0 0 1px var(--line)}
+.lookup.top{top:max(10px,env(safe-area-inset-top));box-shadow:0 8px 40px rgba(0,0,0,.16),0 0 0 1px var(--line)}
+.lookup>.lkbody,.lookup>.actions{border-radius:0}
+.lookup>.actions{border-radius:0 0 18px 18px}
+.lkgrab{position:absolute;z-index:5;display:flex;align-items:center;justify-content:center;touch-action:none;cursor:grab}
+.lkgrab>i{display:block;background:var(--edge);border-radius:3px}
+.lookup.right .lkgrab,.lookup:not(.left):not(.top):not(.bottom) .lkgrab{left:0;top:50%;transform:translateY(-50%);width:22px;height:96px}
+.lookup.left .lkgrab{right:0;top:50%;transform:translateY(-50%);width:22px;height:96px}
+.lookup.right .lkgrab>i,.lookup.left .lkgrab>i,.lookup:not(.top):not(.bottom) .lkgrab>i{width:5px;height:44px}
+.lookup.bottom .lkgrab{top:0;left:50%;transform:translateX(-50%);height:22px;width:120px}
+.lookup.top .lkgrab{bottom:0;left:50%;transform:translateX(-50%);height:22px;width:120px}
+.lookup.top .lkgrab>i,.lookup.bottom .lkgrab>i{width:44px;height:5px}
+.lookup.bottom .lkbody{padding-top:22px}
+.lookup.top>.actions{padding-bottom:28px}
+.actions.split{grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}
+.actions.split>button:first-child{margin-right:0}
+.actions.split>button:last-child{margin-left:0}
+/* v60 top bars: every control sits in the same square box, so icons share one centre line and spacing is even */
+.top{gap:4px}
+.top .topx{gap:4px}
+.top button.icon,.top .topx>button,.top .topx .rdbox>button{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;min-width:40px;min-height:40px;padding:0;margin:0;line-height:1;box-sizing:border-box;flex:none}
+.top button.icon svg{display:block}
+.top .topx>button:not(.icon){width:auto;padding:0 8px;font:600 16px/1 var(--bd)}
+.top>button.icon:first-child{margin-left:-10px}
+.top>button.icon:last-of-type{margin-right:-10px}
+.top .rdbox{display:inline-flex;align-items:center;gap:4px}
+@media (max-width:600px){
+  .top{gap:0}.top .topx{gap:0}
+  .top button.icon,.top .topx>button,.top .topx .rdbox>button{width:36px;height:36px;min-width:36px;min-height:36px}
+  .top>button.icon:first-child{margin-left:-8px}
+  .top>button.icon:last-of-type{margin-right:-8px}
+  .top.rtop .title{display:none}
+  .top.rtop .topx{margin-left:auto}
+}
+/* reader footer: the arrows sit as far above the home bar as the bar sits above the screen edge */
+.reader .rfoot{height:calc(30px + max(4px,min(16px,env(safe-area-inset-bottom))));padding-bottom:max(4px,min(16px,env(safe-area-inset-bottom)));box-sizing:border-box}
+.reader .rfoot button.icon{height:30px;min-height:30px;display:inline-flex;align-items:center;justify-content:center;padding:0 10px}
+/* pressing a word: a neutral ink tint, not blue */
+.flow span.cspress{background-color:rgba(0,0,0,.10)!important}
+.bg-night .flow span.cspress,html.dark .flow span.cspress{background-color:rgba(255,255,255,.16)!important}
+::highlight(csel){background-color:rgba(0,0,0,.13)}
+.flow span.csel{background-color:rgba(0,0,0,.13)!important}
+.bg-night ::highlight(csel),.bg-night .flow span.csel{background-color:rgba(255,255,255,.18)!important}
+.cshand::before,.cshand.s::after,.cshand.e::after{background:currentColor}
+.cshand{color:var(--rfg,#0A0A0A)}
+/* bookmark ribbon (top-right of a bookmarked page) and the pull-down hint */
+.rmark{position:absolute;top:0;width:14px;height:0;z-index:6;pointer-events:none;background:var(--rfg,#0A0A0A);opacity:.75;clip-path:polygon(0 0,100% 0,100% 100%,50% calc(100% - 6px),0 100%);transition:height .25s cubic-bezier(.2,.9,.3,1.2)}
+.rmark.on{height:24px}
+.pulltip{position:absolute;top:0;z-index:7;pointer-events:none;display:flex;flex-direction:column;align-items:center;width:16px;opacity:0;transition:opacity .15s}
+.pulltip.show{opacity:1}
+.pulltip>i{display:block;width:16px;height:calc(8px + 34px * var(--k,0));background:var(--rfg,#0A0A0A);opacity:calc(.25 + .5 * var(--k,0));clip-path:polygon(0 0,100% 0,100% 100%,50% calc(100% - 6px),0 100%)}
+.pulltip>span{margin-top:6px;white-space:nowrap;font:600 11px var(--bd);letter-spacing:.08em;color:var(--rfg,#0A0A0A);opacity:.35;transform:translateX(-30%)}
+.pulltip.ready>span{opacity:.9}
+.ordlist{display:inline-flex;flex-direction:column;gap:4px;align-items:stretch;min-width:180px}
+.orditem{display:flex;align-items:center;gap:2px;border:1px solid var(--line);border-radius:8px;padding:2px 4px 2px 12px;font:600 13px var(--bd)}
+.orditem>span{flex:1}
+.orditem button{width:32px;height:32px;min-height:32px;padding:0;font-size:15px}
 </style>
 
 </head>
