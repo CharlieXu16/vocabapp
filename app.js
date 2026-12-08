@@ -652,21 +652,22 @@ function pageAnim(from, view, old, wasBack, shrink) {
     const a = $app.getBoundingClientRect(), W = a.width;
     const ox = (r.left + r.width / 2) - a.left, oy = (r.top + r.height / 2) - a.top;
     const s0 = Math.max(0.35, Math.min(0.9, r.width / W)).toFixed(3);
-    kf = [{ transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0 }, { transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1 }];
-    dur = 300;
+    kf = [{ transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.2, borderRadius: '22px' }, { transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1, borderRadius: '0px' }];
+    dur = 320;
+    // while it grows, the new page is one screen-sized card (small layer for the GPU, rounded corners, full height even if the page is short)
+    $app.classList.add('opening');
+    setTimeout(() => $app.classList.remove('opening'), dur + 20);
     // the page you came from stays visible underneath while the new one grows out of it
     const sn = old?._snap;
     if (sn) {
       const under = h('div', { class: 'swipeunder', 'aria-hidden': 'true' });
       const inner = sn.node; inner.style.transform = `translateY(${-sn.y}px)`;
       under.append(inner); document.body.append(under);
-      $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)';
-      setTimeout(() => { under.remove(); $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; }, dur + 30);
-      try { under.animate([{ opacity: 1 }, { opacity: 0.85 }], { duration: dur, fill: 'forwards' }); } catch (e) { /* ignore */ }
+      setTimeout(() => under.remove(), dur + 30);
     }
   } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
-  try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+  try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => { if (view.name === 'read') dispatchEvent(new Event('resize')); }; } catch (e) { /* ignore */ }
 }
 // the page being left shrinks back into the card it grew out of; the page underneath is already in place
 function shrinkBack(layer, r, drag) {
@@ -817,12 +818,12 @@ function renderHome() {
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
     homeSteps(all.filter(([, b]) => b.kind !== 'poems' || b.mode === 'study')),
-    ...homeOrder().flatMap((key) => key === 'stats' ? [
+    ...homeOrder().flatMap((key) => key === 'words' ? [
     h('div', { class: 'stats' },
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
       h('div', { class: 'stat' }, h('span', { class: 'small mute' }, 'Today'), h('b', {}, fmtTime(todaySecs())))),
-    settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
+    ] : key === 'time' ? [settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
       h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
@@ -837,7 +838,7 @@ function renderHome() {
     })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet'))] : [poemShelf()])));
 }
 // home sections in the order chosen in Settings (time stats, Library, Florilège)
-function homeOrder() { const d = ['stats', 'books', 'poems'], o = (settings().homeOrder || []).filter((k) => d.includes(k)); return [...o, ...d.filter((k) => !o.includes(k))]; }
+function homeOrder() { const d = ['words', 'time', 'books', 'poems'], o = (settings().homeOrder || []).flatMap((k) => (k === 'stats' ? ['words', 'time'] : [k])).filter((k) => d.includes(k)); return [...o, ...d.filter((k) => !o.includes(k))]; }
 
 // ---------- home shelves: two rows, swipe sideways for more, or open the whole shelf ----------
 function shelfToggle(key) {
@@ -1887,7 +1888,7 @@ function renderSettings() {
       sec('Home',
         row('Time charts', sw(st.homeCharts !== false, (on) => saveSettings({ homeCharts: on }))),
         row('Home order', (() => {
-          const names = { stats: 'Time', books: 'Library', poems: 'Florilège' };
+          const names = { words: 'Words', time: 'Time', books: 'Library', poems: 'Florilège' };
           const box = h('span', { class: 'ordlist' });
           const draw = () => { const o = homeOrder(); box.replaceChildren(...o.map((k, i) => h('span', { class: 'orditem' }, h('span', {}, names[k]),
             h('button', { class: 'ghost icon small', 'aria-label': 'Move up', disabled: i === 0, onclick: () => { const n = o.slice(); [n[i - 1], n[i]] = [n[i], n[i - 1]]; saveSettings({ homeOrder: n }); draw(); } }, '↑'),
