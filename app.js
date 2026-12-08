@@ -592,7 +592,18 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name, old = S.view; if (!view._back) snapPage(S.view); S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view, old); }
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name, old = S.view; old._y = window.scrollY || 0; const back = !!view._back; if (!back) snapPage(S.view); S.view = view; render(); if (back && view._y) keepScroll(view, view._y); else window.scrollTo(0, 0); pageAnim(from, view, old, back); }
+// Back returns to the same spot on the page; parts that load a moment later (chapter cards) are waited for
+function keepScroll(view, y) {
+  const t0 = Date.now();
+  const step = () => {
+    if (S.view !== view) return;
+    const max = document.documentElement.scrollHeight - innerHeight;
+    window.scrollTo(0, Math.min(y, Math.max(0, max)));
+    if (max < y - 2 && Date.now() - t0 < 2000) requestAnimationFrame(step);
+  };
+  step();
+}
 // a still picture (DOM copy) of the page being left, shown underneath while swiping back to it
 function snapPage(v) {
   if (!v || v.name === 'read') { if (v) v._snap = null; return; }
@@ -602,10 +613,10 @@ function snapPage(v) {
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
 const lastTap = { t: 0, r: null };
 addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }, true);
-function pageAnim(from, view, old) {
+function pageAnim(from, view, old, wasBack) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
-  const back = !!view._back;
+  const back = wasBack ?? !!view._back;
   if (view._swiped) { view._swiped = false; return; } // the swipe already moved it into place
   const r = !back && Date.now() - lastTap.t < 700 ? lastTap.r : null;
   let kf, dur = back ? 260 : 300;
@@ -800,6 +811,9 @@ function shelfToggle(key) {
 }
 function shelfGrid(key, minW, gap, cards) {
   const g = h('div', { class: key + ' shelf' }, cards);
+  S.shelfX = S.shelfX || {};
+  g.addEventListener('scroll', () => { S.shelfX[key] = g.scrollLeft; }, { passive: true });
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (S.shelfX[key]) g.scrollLeft = S.shelfX[key]; }));
   const fit = () => {
     if (!g.isConnected) { if (g.dataset.on) window.removeEventListener('resize', fit); return; }
     g.dataset.on = 1;
