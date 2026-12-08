@@ -2751,6 +2751,7 @@ function mountPostits(v, b, stage) {
     ta.value = n.text || '';
     const cv = h('canvas', { class: 'piink' });
     const body = h('div', { class: 'pibody' }, ta, cv);
+    fingerTyping(ta, body);
     const live = makeLive(body);
     const grip = h('div', { class: 'pigrip', 'aria-label': 'Resize' });
     el.append(bar, body, grip);
@@ -4433,6 +4434,7 @@ function mountNotePage(v, b, row, stage) {
     clearTimeout(t); t = setTimeout(() => queueWrite('pnote-' + v.bookId, { t: { [k]: val } }), 600);
   });
   ta.addEventListener('blur', () => show());
+  fingerTyping(ta, paper);
   v.noteShow = show;
   v.refRedraw = redraw;
   penInk(paper, ink, stage, v, () => key, () => (v.sp || 0) * step(), redraw);
@@ -4440,6 +4442,33 @@ function mountNotePage(v, b, row, stage) {
   show();
 }
 
+// iPad: the Pencil only draws, it never types (no Scribble handwriting-to-text). A text box stays read-only
+// until a finger taps it; the keyboard then appears. Any Pencil touch makes it read-only again.
+function fingerTyping(ta, area) {
+  if (!PEN_DEV()) return;
+  ta.readOnly = true;
+  const zone = area || ta;
+  let st = null;
+  zone.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'pen') { if (document.activeElement === ta) ta.blur(); ta.readOnly = true; st = null; return; }
+    if (e.pointerType === 'touch') st = { x: e.clientX, y: e.clientY, t: Date.now() };
+  }, true);
+  zone.addEventListener('pointerup', (e) => {
+    if (e.pointerType !== 'touch' || !st) return;
+    const tap = Math.hypot(e.clientX - st.x, e.clientY - st.y) < 10 && Date.now() - st.t < 500; st = null;
+    if (tap && ta.readOnly) { ta.readOnly = false; ta.focus(); try { const n = ta.value.length; ta.setSelectionRange(n, n); } catch (_) { /* ignore */ } }
+  }, true);
+  ta.addEventListener('blur', () => { ta.readOnly = true; });
+}
+// any other text box: a Pencil touch never starts handwriting-to-text
+document.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'pen' || !PEN_DEV()) return;
+  const el = e.target.closest?.('textarea,input:not([type=range]):not([type=checkbox]):not([type=file]),[contenteditable="true"]');
+  if (!el || el.readOnly) return;
+  el.readOnly = true; if (document.activeElement === el) el.blur();
+  const back = () => { setTimeout(() => { el.readOnly = false; }, 400); removeEventListener('pointerup', back, true); removeEventListener('pointercancel', back, true); };
+  addEventListener('pointerup', back, true); addEventListener('pointercancel', back, true);
+}, true);
 // ---------- tap a poem line's source on a word page: the collection opens beside it at that line ----------
 function openPoemView(x, ev) {
   if (!x.at) return;
