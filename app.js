@@ -37,6 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const S = {
   db: null, uid: null, assets: null, sample: null, ready: false, dbError: '',
   lex: null, forms: null, names: null,
+  favBy: { fr: new Map(), it: new Map(), en: new Map() }, // lang -> lemma -> { at } (favourite words)
   wordsBy: { fr: new Map(), it: new Map(), en: new Map() }, // lang -> lemma -> {s:'L'|'S', lv, t, u, n}
   books: new Map(),          // id -> book doc
   notes: new Map(),          // bookId -> [note]
@@ -195,6 +196,9 @@ function applyDoc(id, data0) {
     for (const [lemma, e] of Object.entries(data.w || {})) {
       if (!e || e.s === 'N') M.delete(lemma); else M.set(lemma, e);
     }
+  } else if (/^fav-(fr|it|en)$/.test(id)) {
+    const M = S.favBy[id.slice(4)];
+    for (const [lemma, e] of Object.entries(data.f || {})) { if (e) M.set(lemma, e); else M.delete(lemma); }
   } else if (id === 'ev-' + today()) S.events = data.e || [];
 }
 function removeDocX() {}
@@ -763,6 +767,7 @@ function render() {
   if (v.name === 'names') return renderNames();
   if (v.name === 'settings') return renderSettings();
   if (v.name === 'word') return renderWordPage();
+  if (v.name === 'favs') return renderFavs();
 }
 
 // ---------- home ----------
@@ -861,7 +866,7 @@ function renderHome() {
     h('div', { class: 'stats' },
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
-      h('div', { class: 'stat' }, h('span', { class: 'small mute' }, 'Today'), h('b', {}, fmtTime(todaySecs())))),
+      h('button', { class: 'stat go', onclick: () => go({ name: 'favs' }) }, h('span', { class: 'small mute' }, 'Favourites'), h('b', {}, S.favBy[LANG].size))),
     ] : key === 'time' ? [settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
@@ -894,7 +899,9 @@ function shelfSort(list) {
 function shelfGrid(key, minW, gap, cards) {
   const g = h('div', { class: key + ' shelf' }, cards);
   S.shelfX = S.shelfX || {};
-  g.addEventListener('scroll', () => { S.shelfX[key] = g.scrollLeft; }, { passive: true });
+  const edge = () => g.classList.toggle('atend', g.scrollLeft + g.clientWidth >= g.scrollWidth - 4);
+  g.addEventListener('scroll', () => { S.shelfX[key] = g.scrollLeft; edge(); }, { passive: true });
+  requestAnimationFrame(() => requestAnimationFrame(edge));
   requestAnimationFrame(() => requestAnimationFrame(() => { if (S.shelfX[key]) g.scrollLeft = S.shelfX[key]; }));
   const fit = () => {
     if (!g.isConnected) { if (g.dataset.on) window.removeEventListener('resize', fit); return; }
@@ -1492,8 +1499,9 @@ function renderStudy() {
 }
 // study + word pages on wide screens: page itself doesn't scroll, each column scrolls on its own
 function fitFixed(wrap) {
-  const fit = () => { if (!wrap.isConnected) { removeEventListener('resize', fit); return; } wrap.style.height = Math.max(320, innerHeight - wrap.getBoundingClientRect().top - (window.scrollY || 0)) + 'px'; };
-  requestAnimationFrame(fit);
+  // layout offsets, not the on-screen box: the page may still be scaled by its opening animation
+  const fit = () => { if (!wrap.isConnected) { removeEventListener('resize', fit); return; } let y = 0; for (let el = wrap; el; el = el.offsetParent) y += el.offsetTop; wrap.style.height = Math.max(320, innerHeight - y) + 'px'; };
+  requestAnimationFrame(fit); setTimeout(fit, 450);
   addEventListener('resize', fit);
 }
 function aiSlot(body, kind, lemma, ctx, btnLabel) {
@@ -4009,7 +4017,48 @@ function wordHead(lemma, lx, tags, extra, cls = '') {
   const pos = h('span', { class: 'small poss' }, posNames(lx).join(' · '));
   getWikt(lemma).then((r) => { const p = posNames(lx, r); if (p.length) pos.textContent = p.join(' · '); });
   const w = fitWord(h('div', { class: 'word say ' + cls, lang: LANG, onclick: () => speak(lemma) }, lemma));
-  return [tags, w, h('div', { class: 'ipa' }, lx?.ipa ? h('span', {}, lx.ipa) : null, pos, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())), extra].filter(Boolean);
+  return [tags, w, h('div', { class: 'ipa' }, lx?.ipa ? h('span', {}, lx.ipa) : null, pos, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()), favBtn(lemma)), extra].filter(Boolean);
+}
+// ---------- favourite words: doc fav-<lang> { f: { lemma: { at } } } (null removes) ----------
+const ICON_HEART = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>';
+const isFav = (lemma) => S.favBy[LANG].has(lemma);
+function setFav(lemma, on) {
+  const M = S.favBy[LANG];
+  if (on) M.set(lemma, { at: Date.now() }); else M.delete(lemma);
+  queueWrite(`fav-${LANG}`, { f: { [lemma]: on ? M.get(lemma) : null } });
+  document.querySelectorAll(`button.fav[data-l="${CSS.escape(lemma)}"]`).forEach((b) => b.classList.toggle('on', on));
+}
+function favBtn(lemma) {
+  const b = iconBtn(ICON_HEART, 'Favourite', (e) => { e.stopPropagation(); const on = !isFav(lemma); setFav(lemma, on); if (on) { b.animate?.([{ transform: 'scale(1)' }, { transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 260, easing: 'ease-out' }); } }, { class: 'ghost icon fav' + (isFav(lemma) ? ' on' : '') });
+  b.dataset.l = lemma;
+  return b;
+}
+// favourites page: one card per word: word + IPA on the left; a poem line (or short example) and a one-line meaning on the right
+function renderFavs() {
+  const v = S.view;
+  $app.append(topBar('Favourites', () => go({ name: 'home' })));
+  const list = [...S.favBy[LANG].entries()].sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+  const box = h('div', { class: 'favlist' });
+  $app.append(h('div', { class: 'wrap' }, list.length ? box : h('div', { class: 'empty' }, h('p', {}, 'No favourites yet'))));
+  for (const [lemma] of list) {
+    const lx = S.lex?.[lemma] || {};
+    const l1 = h('p', { class: 'favl1', lang: LANG }, '…'), l2 = h('p', { class: 'favl2' });
+    const card = h('div', { class: 'favcard', role: 'button', tabindex: 0, onclick: () => go({ name: 'word', lemma, prev: v }) },
+      h('div', { class: 'favl' },
+        h('div', { class: 'favw', lang: LANG }, lemma),
+        h('div', { class: 'favipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: (e) => { e.stopPropagation(); speak(lemma); }, 'aria-label': 'Play word' }, waveIcon()))),
+      h('div', { class: 'favr' }, l1, l2), favBtn(lemma));
+    box.append(card);
+    (async () => {
+      const [items, r] = await Promise.all([exampleItems(lemma, 2).catch(() => []), getWikt(lemma).catch(() => null)]);
+      const x = items.find((i) => i.poem) || items[0];
+      if (x) l1.replaceChildren(...markLemma(x.t, lemma)); else l1.textContent = '';
+      const def = r?.d?.[0]?.[1]?.[0] || '';
+      const tr = (settings().helpLang === 'zh' ? (x?.zh || '') : '') || (x && !x.poem ? (x.en || '') : '');
+      const gl = [def && def.length > 110 ? def.slice(0, 108) + '…' : def, (r?.en || []).slice(0, 2).join(', ')].filter(Boolean).join('  ·  ');
+      l2.textContent = x && !x.poem && tr && !def ? tr : gl || tr;
+    })();
+  }
 }
 // word page blocks: placed left/right and ordered in Settings → Word page (settings.wlayout), each can be off (settings.wsec)
 const WBLOCKS = { ex: 'Examples', phr: 'Phrases', dict: 'Dictionary', conj: 'Conjugation', sim: 'Look-alike words', parts: 'Word parts', rel: 'Related words', ety: 'Etymology', mem: 'Memory · roots' };
