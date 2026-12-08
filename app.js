@@ -108,8 +108,9 @@ const settings = () => {
 const userCol = () => S.db.collection('data/users/' + S.uid);
 const writeQueues = new Map();
 // Merge patches per document and write one at a time.
+const myWrites = new Map(); // docId -> time of our last write (their echoes are not news)
 function queueWrite(docId, patch, whole) {
-  S.rev = (S.rev || 0) + 1;
+  S.rev = (S.rev || 0) + 1; myWrites.set(docId, Date.now());
   let q = writeQueues.get(docId);
   if (!q) { q = { patch: null, whole: false, running: false }; writeQueues.set(docId, q); }
   q.patch = whole ? patch : deepMerge(q.patch || {}, patch);
@@ -173,11 +174,17 @@ async function initDb() {
     let first = true;
     const timer = setTimeout(() => { S.dataNote = 'Offline. Progress shown may be out of date.'; resolve(); render(); }, 10000);
     userCol().onSnapshot((snap) => {
-      for (const d of snap.docs) applyDoc(d.id, d.data());
-      for (const ch of snap.docChanges()) if (ch.type === 'removed') removeDoc(ch.doc.id);
+      // after the first load only the documents that changed are applied; our own writes coming back do not redraw the page
+      let foreign = false;
+      if (first) for (const d of snap.docs) applyDoc(d.id, d.data());
+      else for (const ch of snap.docChanges()) {
+        if (ch.type === 'removed') { removeDoc(ch.doc.id); foreign = true; continue; }
+        const mine = Date.now() - (myWrites.get(ch.doc.id) || 0) < 4000;
+        if (!mine) { applyDoc(ch.doc.id, ch.doc.data()); foreign = true; }
+      }
       if (!snap.metadata.fromCache) { clearTimeout(timer); S.dataNote = ''; }
       if (first) { first = false; resolve(); }
-      else if (!snap.metadata.hasPendingWrites) softRender();
+      else if (foreign && !snap.metadata.hasPendingWrites) softRender();
     }, (e) => { clearTimeout(timer); S.dataNote = 'Connection lost. Reload the page.'; console.warn(e); resolve(); render(); });
   });
 }
@@ -638,19 +645,20 @@ function snapPage(v) {
 }
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
 const lastTap = { t: 0, r: null };
-addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; const cv = el.querySelector?.(':scope > .pcov, :scope > .bcov'); lastTap.r.cov = cv ? { ...coverShot(cv), el: cv } : null; }, true);
+addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; const cv = el.querySelector?.(':scope > .pcov, :scope > .bcov'); lastTap.r.cov = cv ? { ...coverShot(cv), el: cv } : null; lastTap.r.card = !!el.matches?.('.book,.pcard'); }, true);
 function pageAnim(from, view, old, wasBack, shrink) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (shrink) { shrinkBack(shrink, old._zoom, view._swiped ? old._drag : null, old._covFrom); view._swiped = false; old._drag = null; old._covFrom = null; return; }
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
   const back = wasBack ?? !!view._back;
   if (view._swiped) { view._swiped = false; return; } // the swipe already moved it into place
-  const r = !back && Date.now() - lastTap.t < 700 ? lastTap.r : null;
+  // only shelf cards (books and poem collections) zoom open; everything else opens plainly and slides back
+  const r = !back && Date.now() - lastTap.t < 700 && lastTap.r?.card ? lastTap.r : null;
   if (!back) view._zoom = r && view.name !== 'read' ? r : null;
   let kf, dur = back ? 260 : 300;
   if (view.name === 'read') { kf = [{ opacity: 0 }, { opacity: 1 }]; dur = 220; }
   // Back: the previous page slides in and settles with a small spring
-  else if (back) { kf = [{ transform: 'translateX(-26%)', opacity: 0.55, offset: 0 }, { transform: 'translateX(1.6%)', opacity: 1, offset: 0.68 }, { transform: 'translateX(-0.4%)', opacity: 1, offset: 0.86 }, { transform: 'none', opacity: 1, offset: 1 }]; dur = 380; }
+  else if (back) { kf = [{ transform: 'translateX(-26%)', opacity: 0.6 }, { transform: 'none', opacity: 1 }]; dur = 300; }
   else if (r) {
     // grow out of the card or button that was tapped (transform + opacity only, so the GPU does it)
     kf = cardFrames(r);
@@ -864,8 +872,8 @@ function renderHome() {
     homeSteps(all.filter(([, b]) => b.kind !== 'poems' || b.mode === 'study')),
     ...homeOrder().flatMap((key) => key === 'words' ? [
     h('div', { class: 'stats' },
-      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
-      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
+      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, enabledLangs().length > 1 ? `${LANGS[LANG].name} · Sure` : 'Sure'), h('b', {}, sure)),
+      h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, enabledLangs().length > 1 ? `${LANGS[LANG].name} · Studying` : 'Studying'), h('b', {}, learning)),
       h('button', { class: 'stat go', onclick: () => go({ name: 'favs' }) }, h('span', { class: 'small mute' }, 'Favourites'), h('b', {}, S.favBy[LANG].size))),
     ] : key === 'time' ? [settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },

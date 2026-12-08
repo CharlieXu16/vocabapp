@@ -113,7 +113,7 @@ button.link{border:0;background:none;padding:4px 0;min-height:32px;font-size:12p
 .bc.fut .bt i{background:transparent}
 .bc span{font-size:11px;color:var(--mute);white-space:nowrap}
 .bc.cur span{color:var(--ink);font-weight:600}
-@media(max-width:600px){.charts{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.charts{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.chart{min-width:0}.chart .lbl b{font-size:17px}.chart .lbl span{font-size:10px;letter-spacing:.14em}.bars{gap:3px;height:110px}.bc{flex:1 1 0;min-width:0}.bars.scroll .bc{flex:0 0 34px}.bc span{font-size:9.5px}}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 .tab{min-height:34px;padding:5px 12px;font-size:13px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);text-decoration:none;display:inline-flex;align-items:center}
 .tab.on{background:var(--fill);color:var(--onink);border-color:var(--ink)}
