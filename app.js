@@ -592,7 +592,18 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name; S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view); }
+// page transitions: a new page opens with a small zoom-in, Back slides the previous page in from the left
+function pageAnim(from, view) {
+  if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
+  const back = !!view._back || view._swipe;
+  const kf = view.name === 'read' ? [{ opacity: 0 }, { opacity: 1 }]
+    : back ? [{ transform: 'translateX(-28%)', opacity: 0.5 }, { transform: 'none', opacity: 1 }]
+    : [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+  // layouts that measured the page mid-animation measure again once it has settled
+  try { $app.animate(kf, { duration: back ? 260 : 220, easing: 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+}
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
 
@@ -2884,18 +2895,36 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.prev
 // handwriting only where a Pencil can be: a touch screen of tablet size (not a phone, not a computer)
 const isPhone = () => Math.min(innerWidth, innerHeight) < 600;
 const PEN_DEV = () => TOUCH_DEV && !isPhone();
-// phone: swipe right from the left edge = Back (the reader keeps its own page swipes)
+// touch screens: swipe right from the left edge = Back, the page follows the finger (the reader keeps its own page swipes)
 (() => {
-  let sx = null, sy = 0, t0 = 0;
-  addEventListener('touchstart', (e) => { const t = e.touches[0]; sx = e.touches.length === 1 && t.clientX < 28 && S.view?.name !== 'read' ? t.clientX : null; sy = t?.clientY; t0 = Date.now(); }, { passive: true });
-  addEventListener('touchend', (e) => {
-    if (sx == null) return; const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = Math.abs(t.clientY - sy); sx = null;
-    if (dx > 70 && dy < 60 && Date.now() - t0 < 700) {
-      if (document.querySelector('.modal')) return;
-      if (LK.el?.isConnected) { popLookup?.(); return; }
-      document.querySelector('.top > button.backbtn')?.click();
-    }
+  let sx = null, sy = 0, t0 = 0, dx = 0, drag = false;
+  const reset = () => { $app.style.transform = ''; $app.style.boxShadow = ''; $app.style.transition = ''; };
+  addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    sx = e.touches.length === 1 && t.clientX < 28 && S.view?.name !== 'read' && !document.querySelector('.modal') ? t.clientX : null;
+    sy = t?.clientY; t0 = Date.now(); dx = 0; drag = false;
   }, { passive: true });
+  addEventListener('touchmove', (e) => {
+    if (sx == null) return;
+    const t = e.touches[0]; dx = Math.max(0, t.clientX - sx);
+    if (!drag && Math.abs(t.clientY - sy) > 30 && dx < 20) { sx = null; return; }
+    if (LK.el?.isConnected) return;
+    if (!drag && dx > 8) drag = true;
+    if (drag) { $app.style.transition = 'none'; $app.style.transform = `translateX(${dx}px)`; $app.style.boxShadow = '-12px 0 30px rgba(0,0,0,.12)'; }
+  }, { passive: true });
+  const end = () => {
+    if (sx == null) return; sx = null;
+    const fast = dx > 40 && Date.now() - t0 < 300;
+    if (LK.el?.isConnected) { if (dx > 70 || fast) popLookup?.(); return; }
+    if (!drag) return;
+    const back = document.querySelector('.top > button.backbtn');
+    if ((dx > innerWidth * 0.33 || fast) && back) {
+      $app.style.transition = 'transform .18s ease-out'; $app.style.transform = `translateX(${innerWidth}px)`;
+      setTimeout(() => { reset(); back.click(); }, 170);
+    } else { $app.style.transition = 'transform .2s ease-out'; $app.style.transform = 'translateX(0)'; setTimeout(reset, 220); }
+  };
+  addEventListener('touchend', end, { passive: true });
+  addEventListener('touchcancel', end, { passive: true });
 })();
 let TOUCH_DEV = (() => { try { return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
 const turnMode = () => rset().turn || 'flip';
