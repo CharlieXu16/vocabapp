@@ -1185,7 +1185,7 @@ function markLemma(s, lemma) {
 }
 function exampleRow(fr, en, zh, lemma) {
   return h('div', { class: 'exrow' },
-    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr, 'sent'), 'aria-label': 'Play sentence' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(fr, 'sent') }, markLemma(fr, lemma))),
+    h('p', { class: 'sent', lang: LANG }, h('span', { class: 'say', onclick: () => speak(fr, 'sent') }, markLemma(fr, lemma))),
     (() => { const st = settings(); const t = [st.exEn !== false ? en : '', st.exZh !== false ? zh : ''].filter(Boolean); return t.length ? h('p', { class: 'extr small mute' }, t.join('  ·  ')) : null; })());
 }
 // ---------- irregular verb conjugation (data/fr/conj.json) ----------
@@ -1735,8 +1735,7 @@ function renderReview() {
   const head = h('div', { class: 'rvhead' },
     h('div', {},
       h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv hdr lv${e.lv[0]}` }, e.lv) : null),
-      fitWord(h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma)),
-      h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()))),
+      ...wordHead(lemma, lx, null)),
     h('button', { class: 'suresm', onclick: reviewSure }, 'SURE'));
   const card = h('div', { class: 'panel rvcard lkable' }, head);
   wrap.append(card);
@@ -3578,27 +3577,14 @@ async function exampleItems(lemma, max = 3) {
 const exampleTexts = (lemma) => exampleItems(lemma).then((x) => x.map((i) => i.t));
 function poemRow(x, lemma) {
   return h('div', { class: 'exrow poem' },
-    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(x.t, 'sent'), 'aria-label': 'Play line' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(x.t, 'sent') }, markLemma(x.t, lemma))),
+    h('p', { class: 'sent', lang: LANG }, h('span', { class: 'say', onclick: () => speak(x.t, 'sent') }, markLemma(x.t, lemma))),
     h('p', { class: 'extr small mute' }, '— ' + x.src));
 }
 function exampleBlock(lemma, ctx, max = 3) {
   const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
   const L = LANG;
-  const aiEx = async (avoid) => {
-    if (!S.sample) throw new Error('AI unavailable');
-    const base = aiPrompts(lemma, ctx).ex;
-    const r = await S.sample(base + (avoid ? `\n${avoid}` : ''), { modelTier: 'quick' });
-    const [t, tr] = (r.text || '').trim().split(/\n+/).map((x) => x.trim());
-    return { t: t || '', tr: tr || '' };
-  };
   const tatRow = (x) => {
     const row = exampleRow(x.t, x.en || '', x.zh || '', lemma);
-    const btn = h('button', { class: 'ghost icon exai', 'aria-label': 'Replace with an AI example', title: 'New example (AI)', onclick: async () => {
-      btn.disabled = true; btn.textContent = '…';
-      try { const n = await aiEx(`Not this sentence: ${x.t}`); if (L !== LANG || !n.t) throw new Error('empty'); row.replaceWith(exampleRow(n.t, LANG === 'en' ? '' : n.tr, LANG === 'en' ? n.tr : '', lemma)); }
-      catch (e) { btn.disabled = false; btn.textContent = '↻'; toast('AI unavailable'); }
-    } }, '↻');
-    row.querySelector('.sent')?.append(btn);
     return row;
   };
   (async () => {
