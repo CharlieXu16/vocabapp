@@ -2263,8 +2263,11 @@ async function renderReader() {
   v.chData = ch;
   flow.replaceChildren(h('h2', { class: 'rch' }, c.t));
   const forms = S.forms || {};
+  const secAt = new Map(hasSecs(c) ? c.secs.filter((x) => x.p > 0).map((x) => [x.p, x.t]) : []);
   (ch.paras || []).forEach((para, pi) => {
     if (pi === 0 && para.trim().toLowerCase() === String(c.t).trim().toLowerCase()) return;
+    // a section always begins on a fresh page
+    if (secAt.has(pi)) flow.append(h('h3', { class: 'rsec' }, para.trim() === String(secAt.get(pi)).trim() ? '' : secAt.get(pi)));
     const pe = h('p', { 'data-p': pi });
     let at = 0;
     for (const tk of wordsOf(para)) {
@@ -2286,13 +2289,12 @@ async function renderReader() {
   // pagination
   const layout = () => {
     stage.style.height = Math.max(300, innerHeight - stage.getBoundingClientRect().top - (window.scrollY || 0)) + 'px';
-    // integer width: columns must be exactly W wide or every page drifts a fraction of a pixel and text slides under the left edge
-    const W = Math.floor(pages.getBoundingClientRect().width), gap = 64;
-    const two = W >= 760;
+    // every device lays a page out at the same size (the smallest page that fits all your devices), so pages and handwriting match
+    const { W, H, two, gap } = sharedPage(pages, v.poem ? 'poem' : v.dual ? 'dual' : 'book', true);
     flow.style.right = 'auto'; flow.style.width = W + 'px';
     flow.style.columnWidth = 'auto'; flow.style.columnCount = two ? 2 : 1;
     flow.style.columnGap = `${gap}px`;
-    flow.style.height = pages.clientHeight + 'px';
+    flow.style.height = H + 'px';
     v.step = W + gap;
     v.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / v.step));
     v.sp = Math.min(v.sp || 0, v.nsp - 1);
@@ -2398,7 +2400,7 @@ async function renderReader() {
   v.lastPen = 0;
   pages.addEventListener('pointerdown', (e) => { v.ptr = e.pointerType; if (e.pointerType === 'pen') v.lastPen = Date.now(); }, true);
   requestAnimationFrame(layout);
-  const ro = new ResizeObserver(() => layout()); ro.observe(pages); v.ro = ro;
+  const ro = new ResizeObserver(() => layout()); ro.observe(pages); ro.observe(pages.parentElement); v.ro = ro;
   // finger-only page turns (swipe); a pen never turns pages
   let sx = null, sy = 0, st = 0, curl = null, curlD = 0, curlAt = null, lastX = 0, lastT = 0, vel = 0, curlEnd = 0;
   stage.addEventListener('pointerdown', (e) => {
@@ -2671,9 +2673,9 @@ async function mountRef(v, b, row, stage) {
   };
   const layout = () => {
     if (!pages.isConnected) return;
-    const W = Math.floor(pages.getBoundingClientRect().width), gap = 64;
+    const { W, H, gap } = sharedPage(pages, 'ref', false);
     flow.style.right = 'auto'; flow.style.width = W + 'px';
-    flow.style.columnWidth = 'auto'; flow.style.columnCount = 1; flow.style.columnGap = `${gap}px`; flow.style.height = pages.clientHeight + 'px';
+    flow.style.columnWidth = 'auto'; flow.style.columnCount = 1; flow.style.columnGap = `${gap}px`; flow.style.height = H + 'px';
     st.step = W + gap; v.refStep = st.step;
     st.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / st.step));
     st.sp = Math.max(0, Math.min(st.sp, st.nsp - 1));
@@ -2730,7 +2732,7 @@ async function mountRef(v, b, row, stage) {
     const r = pages.getBoundingClientRect(), x = e.clientX - r.left;
     if (x < r.width * 0.15) turn(-1); else if (x > r.width * 0.85) turn(1);
   });
-  new ResizeObserver(() => layout()).observe(pages);
+  { const ro2 = new ResizeObserver(() => layout()); ro2.observe(pages); ro2.observe(pages.parentElement); }
   show(st.rch);
 }
 // Apple Pencil strokes on one pane: pen only, flow coordinates, kept until you leave (then "Keep handwriting?")
@@ -3206,6 +3208,30 @@ function startReadAloud(v, pages, flow, draw) {
   play(ra.i);
 }
 const hasSel = () => { if (S.csel) return true; const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
+// ---------- one page size for all devices ----------
+// each device records the page it could show (column width, height) per reader layout; all use the smallest seen in 30 days
+const devId = (() => { try { let d = localStorage.getItem('devId'); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('devId', d); } return d; } catch (e) { return 'x'; } })();
+function sharedPage(pages, mode, allowTwo) {
+  pages.style.width = ''; pages.style.height = ''; pages.style.flex = ''; pages.style.marginLeft = ''; pages.style.marginRight = '';
+  const r = pages.getBoundingClientRect(), gap = 64;
+  const avW = Math.floor(r.width), avH = Math.floor(r.height);
+  const two = allowTwo && avW >= 760;
+  const cw0 = two ? Math.floor((avW - gap) / 2) : avW;
+  const all = settings().pageFit || {}, key = devId + ':' + mode, now = Date.now(), mine = all[key];
+  if (avH > 200 && cw0 > 200 && (!mine || Math.abs(mine.cw - cw0) > 2 || Math.abs(mine.h - avH) > 2 || now - (mine.t || 0) > 864e5)) {
+    clearTimeout(sharedPage.t);
+    sharedPage.t = setTimeout(() => saveSettings({ pageFit: { ...(settings().pageFit || {}), [key]: { cw: cw0, h: avH, t: now } } }), 1500);
+  }
+  let cw = cw0, H = avH;
+  for (const [k, x] of Object.entries(all)) {
+    if (k === key || !k.endsWith(':' + mode) || !x || now - (x.t || 0) > 30 * 864e5) continue;
+    if (x.cw >= 200) cw = Math.min(cw, x.cw);
+    if (x.h >= 200) H = Math.min(H, x.h);
+  }
+  const W = two ? cw * 2 + gap : cw;
+  if (W < avW - 1 || H < avH - 1) { pages.style.flex = 'none'; pages.style.width = W + 'px'; pages.style.height = H + 'px'; pages.style.marginLeft = pages.style.marginRight = 'auto'; }
+  return { W, H, two, gap };
+}
 function applyReadStyle(stage, flow) {
   const rs = rset();
   stage.className = `reader bg-${rbg()}` + ['dual', 'poem', 'cs', 'pen'].filter((k) => stage.classList.contains(k)).map((k) => ' ' + k).join('');
