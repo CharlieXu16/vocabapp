@@ -3208,10 +3208,19 @@ function startReadAloud(v, pages, flow, draw) {
   play(ra.i);
 }
 const hasSel = () => { if (S.csel) return true; const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
+// upright screen (iPad portrait): side-by-side panes stack, the word panel comes from the top or bottom
+const isPortrait = () => innerHeight > innerWidth && innerWidth < 1100;
+let lastPtrY = null;
+addEventListener('pointerdown', (e) => { lastPtrY = e.clientY; }, true);
+function lkSide(x, y) {
+  if (isPortrait()) { y = y ?? lastPtrY; return y != null && y > innerHeight / 2 ? 'top' : 'bottom'; }
+  return x != null && x > innerWidth / 2 ? 'left' : 'right';
+}
 // ---------- one page size for all devices ----------
 // each device records the page it could show (column width, height) per reader layout; all use the smallest seen in 30 days
 const devId = (() => { try { let d = localStorage.getItem('devId'); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('devId', d); } return d; } catch (e) { return 'x'; } })();
 function sharedPage(pages, mode, allowTwo) {
+  if (isPortrait()) mode += ':p'; // upright and sideways keep their own page sizes
   pages.style.width = ''; pages.style.height = ''; pages.style.flex = ''; pages.style.marginLeft = ''; pages.style.marginRight = '';
   const r = pages.getBoundingClientRect(), gap = 64;
   const avW = Math.floor(r.width), avH = Math.floor(r.height);
@@ -4105,7 +4114,7 @@ function openPoemView(x, ev) {
   if (!x.at) return;
   const inPanel = !!(ev?.target?.closest?.('aside.lookup'));
   if (inPanel && LK.el?.isConnected) { const cur = LK.stack[LK.stack.length - 1]; if (cur) cur.scroll = LK.el.querySelector('.lkbody')?.scrollTop || 0; LK.stack.push({ poem: { ...x.at, line: x.line } }); }
-  else { closeLookup(); LK.stack = [{ poem: { ...x.at, line: x.line } }]; LK.side = ev && ev.clientX > innerWidth / 2 ? 'left' : 'right'; }
+  else { closeLookup(); LK.stack = [{ poem: { ...x.at, line: x.line } }]; LK.side = lkSide(ev?.clientX, ev?.clientY); }
   drawLookup(!inPanel);
 }
 function drawPoemPanel(ent, back) {
@@ -4155,7 +4164,7 @@ function lookupWord(lemma, o = {}) {
   } else {
     closeLookup();
     LK.stack = [ent];
-    LK.side = o.x != null && o.x > innerWidth / 2 ? 'left' : 'right';
+    LK.side = lkSide(o.x, o.y);
   }
   drawLookup(!inPanel);
 }
@@ -4166,7 +4175,7 @@ function openLookup(lemma, el) {
   let sent = '';
   if (el && v.name === 'read' && el.closest?.('p[data-p]')) { sent = sentenceAround(el); v.lkSent = sent; }
   const r = el?.getBoundingClientRect?.();
-  lookupWord(lemma, { sent, x: r ? r.left + r.width / 2 : undefined, fromPanel: !!(el && LK.el?.contains(el)), auto: el?.dataset?.auto });
+  lookupWord(lemma, { sent, x: r ? r.left + r.width / 2 : undefined, y: r ? r.top + r.height / 2 : undefined, fromPanel: !!(el && LK.el?.contains(el)), auto: el?.dataset?.auto });
 }
 function drawLookup(fresh, back) {
   const ent = LK.stack[LK.stack.length - 1]; if (!ent) return;
