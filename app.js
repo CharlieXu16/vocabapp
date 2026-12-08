@@ -2900,6 +2900,7 @@ function mountPostits(v, b, stage) {
     setList(list().concat([n]));
     S.undo.push({ postitAdd: n, bookId: v.bookId, changes: [], label: 'Add post-it' }); refreshUndo();
     draw();
+    v.barShow?.(false); // the new post-it is what you look at: the top bar tucks away
   };
   v.drawPostits = draw;
   draw();
@@ -3481,8 +3482,8 @@ function startReadAloud(v, pages, flow, draw) {
     let last = null;
     for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { first = first || sp; last = sp; } }
     // one even highlight over the whole sentence (spaces included), so word boxes never overlap
-    if (first && window.CSS?.highlights && typeof Highlight === 'function') { const rg = document.createRange(); rg.setStartBefore(first); rg.setEndAfter(last); CSS.highlights.set('rd', new Highlight(rg)); }
-    else if (first) for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) sp.classList.add('rdcur'); }
+    // tint the words of the sentence being read (iPad Safari does not paint ::highlight on unselectable text)
+    if (first) for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) sp.classList.add('rdcur'); }
     // turn the page when the sentence starts beyond it
     if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
   };
