@@ -668,6 +668,33 @@ button.secedit{align-self:flex-start;border:0;background:transparent;padding:2px
 .lookup.top{top:0;bottom:auto;border-radius:0 0 12px 12px;box-shadow:0 8px 40px rgba(0,0,0,.16);animation:lkint .2s ease}
 @keyframes lkinb{from{transform:translateY(30px);opacity:0}to{transform:none;opacity:1}}
 @keyframes lkint{from{transform:translateY(-30px);opacity:0}to{transform:none;opacity:1}}
+/* v50 phone */
+@media (max-width:760px){.setnav button{flex:none}.setnav{scrollbar-width:none}}
+@media (max-width:600px){
+.wrap{padding-left:16px;padding-right:16px}
+.steps{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.step{min-height:0;padding:12px 12px 14px;border-radius:10px}
+.step .no{font-size:10px;letter-spacing:.15em}
+.step .nm{font-size:16px;margin-top:4px}
+.step b{font-size:30px;margin-top:10px}
+.step .sub{font-size:11px;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.stats{grid-template-columns:repeat(3,minmax(0,1fr));margin:14px 0}
+.stat{padding:12px 10px 14px}
+.stat>span{font-size:9px;letter-spacing:.12em}
+.stat b{font-size:24px}
+.bars{height:90px;gap:5px}
+.books{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.book{min-height:0;padding:12px}
+.book .bt{font-size:15px}
+.bkhead,.pbhead{gap:14px}
+.bkhead h1,.pbook h1{font-size:28px}
+.bkcov,.pcov.big{width:70px}
+.booktools{flex-wrap:wrap;gap:8px}
+.groups{gap:8px}
+.chap{padding:14px}
+.lookup .lkbody{padding-left:18px;padding-right:18px}
+.top{padding-left:10px;padding-right:10px}
+}
 </style>
 
 </head>

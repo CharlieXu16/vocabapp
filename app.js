@@ -738,7 +738,7 @@ function renderHome() {
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
       h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'primary', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
-    books.length ? shelfGrid('books', 180, 16, books.map(([id, b]) => {
+    books.length ? shelfGrid('books', innerWidth < 600 ? 150 : 180, innerWidth < 600 ? 10 : 16, books.map(([id, b]) => {
       const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
       return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), onclick: () => openBook(id) },
         b.cover ? h('span', { class: 'bcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : null,
@@ -3221,6 +3221,7 @@ function lkSide(x, y) {
 const devId = (() => { try { let d = localStorage.getItem('devId'); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem('devId', d); } return d; } catch (e) { return 'x'; } })();
 function sharedPage(pages, mode, allowTwo) {
   if (isPortrait()) mode += ':p'; // upright and sideways keep their own page sizes
+  if (Math.min(innerWidth, innerHeight) < 600) mode += ':m'; // a phone keeps its own page size and never shrinks the iPad/computer pages
   pages.style.width = ''; pages.style.height = ''; pages.style.flex = ''; pages.style.marginLeft = ''; pages.style.marginRight = '';
   const r = pages.getBoundingClientRect(), gap = 64;
   const avW = Math.floor(r.width), avH = Math.floor(r.height);
