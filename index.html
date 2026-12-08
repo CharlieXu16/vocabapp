@@ -714,6 +714,8 @@ button.small,.cact button{font-size:13px;padding:0 12px;min-height:34px}
 html,body{overscroll-behavior:none;overflow-x:hidden}
 body{touch-action:pan-y pinch-zoom}
 .top.rtop.autohide:not(.show){box-shadow:none!important}
+.reader .rfoot{height:calc(40px + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);box-sizing:border-box}
+@media (orientation:portrait) and (max-width:1099px){.reader.dual .rrow>.rpane:first-child .rfoot{height:40px;padding-bottom:0}}
 </style>
 
 </head>

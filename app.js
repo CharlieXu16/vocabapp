@@ -2289,7 +2289,8 @@ async function renderReader() {
   paintNotes(flow, v.bookId, v.ch);
   // pagination
   const layout = () => {
-    stage.style.height = Math.max(300, innerHeight - stage.getBoundingClientRect().top - (window.scrollY || 0)) + 'px';
+    // reach the very bottom of the screen (under the home bar), not a few pixels short
+    { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); const full = Math.max(innerHeight, document.documentElement.clientHeight, window.visualViewport?.height || 0); stage.style.height = `max(${Math.max(300, full - top)}px, calc(100lvh - ${top}px))`; }
     // every device lays a page out at the same size (the smallest page that fits all your devices), so pages and handwriting match
     const { W, H, two, gap } = sharedPage(pages, v.poem ? 'poem' : v.dual ? 'dual' : 'book', true);
     flow.style.right = 'auto'; flow.style.width = W + 'px';
