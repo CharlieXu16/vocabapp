@@ -813,7 +813,10 @@ const CH_HEAD = /^\s*((chap(itre|ter)?|capitolo|part(ie|e)?|livre|libro|book|act
 function splitEditor(paras, starts0, title, unit = 'Chapter') {
   const units = unit === 'Section' ? 'sections' : 'chapters';
   return new Promise((resolve) => {
+    // in the book-wide editor every start is a chapter or (inside one) a section
+    const kinds = unit === 'Chapter';
     const starts = new Map(starts0.map((x) => [x.i, x.t || '']));
+    const isSec = new Set(kinds ? starts0.filter((x) => x.sec && x.i).map((x) => x.i) : []);
     if (!starts.has(0)) starts.set(0, starts0[0]?.t || `${unit} 1`);
     const rows = [];
     const side = h('div', { class: 'spside' });
@@ -822,16 +825,24 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
     const defTitle = (i) => { const t = (paras[i] || '').trim(); return t.length <= 80 ? t : `${unit} ${[...starts.keys()].filter((k) => k < i).length + 1}`; };
     const drawSide = () => {
       const ks = [...starts.keys()].sort((a, b) => a - b);
-      count.textContent = `${ks.length} ${units}`;
-      side.replaceChildren(...ks.map((k, n) => h('button', { class: 'spch', onclick: () => rows[k].scrollIntoView({ block: 'start', behavior: 'smooth' }) }, h('span', { class: 'mute small' }, String(n + 1)), h('span', {}, starts.get(k) || '—'))));
+      const nc = ks.filter((k) => !isSec.has(k)).length, ns = ks.length - nc;
+      count.textContent = `${nc} ${units}` + (ns ? ` · ${ns} sections` : '');
+      let cn = 0, sn = 0;
+      side.replaceChildren(...ks.map((k) => { const sec = isSec.has(k); if (sec) sn++; else { cn++; sn = 0; } return h('button', { class: 'spch' + (sec ? ' sec' : ''), onclick: () => rows[k].scrollIntoView({ block: 'start', behavior: 'smooth' }) }, h('span', { class: 'mute small' }, sec ? `${cn}.${sn + 1}` : String(cn)), h('span', {}, starts.get(k) || '—')); }));
     };
     const paint = (i) => {
       const r = rows[i], on = starts.has(i);
-      r.classList.toggle('start', on);
+      if (!on) isSec.delete(i);
+      const sec = isSec.has(i);
+      r.classList.toggle('start', on && !sec);
+      r.classList.toggle('secstart', on && sec);
       r.querySelector('.sphead')?.remove();
       if (on) {
-        const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: unit === 'Section' ? 'Section title' : 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
-        r.prepend(h('div', { class: 'sphead' }, inp, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': unit === 'Section' ? 'Remove section start' : 'Remove chapter start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
+        const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: unit === 'Section' || sec ? 'Section title' : 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
+        const kind = kinds && i ? h('span', { class: 'seg spkind' },
+          h('button', { class: sec ? '' : 'on', onclick: (e) => { e.stopPropagation(); isSec.delete(i); paint(i); drawSide(); } }, 'Chapter'),
+          h('button', { class: sec ? 'on' : '', onclick: (e) => { e.stopPropagation(); isSec.add(i); if (/^Chapter \d+$/.test(starts.get(i) || '')) starts.set(i, `Section ${[...starts.keys()].filter((k) => k < i && isSec.has(k)).length + 2}`); paint(i); drawSide(); } }, 'Section')) : null;
+        r.prepend(h('div', { class: 'sphead' }, inp, kind, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': unit === 'Section' ? 'Remove section start' : 'Remove start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
       }
     };
     paras.forEach((p, i) => {
@@ -848,31 +859,51 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
     };
     const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || (unit === 'Section' ? 'Sections' : 'Chapters')), count),
       h('div', { style: 'display:flex;gap:8px' }, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
-        h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim() }))); } }, 'Done'))),
+        h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim(), ...(isSec.has(i) ? { sec: true } : {}) }))); } }, 'Done'))),
       h('div', { class: 'spbody' }, side, flow)]);
     m.classList.add('splitm'); m.onclick = null;
   });
 }
-const chaptersFromStarts = (paras, starts) => starts.map((st, n) => {
+// chapter starts only; section starts inside a chapter become its secs [{ t, p }] (the first section opens the chapter)
+const chapterStarts = (starts) => starts.filter((x) => !x.sec || x.i === 0);
+function secsFor(starts, ci, end, title) {
+  const inner = starts.filter((x) => x.sec && x.i > ci && x.i < end);
+  return inner.length ? [{ t: title, p: 0 }, ...inner.map((x, n) => ({ t: (x.t || `${n + 2}`).slice(0, 200), p: x.i - ci }))] : null;
+}
+const chaptersFromStarts = (paras, all) => { const starts = chapterStarts(all); return starts.map((st, n) => {
   const end = n + 1 < starts.length ? starts[n + 1].i : paras.length;
   const ps = paras.slice(st.i, end);
-  return { title: st.t || `Chapter ${n + 1}`, paras: ps, words: ps.reduce((a, p) => a + p.split(/\s+/).length, 0) };
-});
+  const title = st.t || `Chapter ${n + 1}`;
+  return { title, paras: ps, secs: secsFor(all, st.i, end, title), words: ps.reduce((a, p) => a + p.split(/\s+/).length, 0) };
+}); };
 // re-split a book that is already in the library; highlights move with their paragraphs
 async function editChapters(bookId) {
   const b = S.books.get(bookId); if (!b) return;
   toast('Loading chapters…');
   const chs = await Promise.all(b.chapters.map((c) => getChapter(c.asset)));
   const paras = [], startsOld = [], base = [];
-  chs.forEach((c, k) => { base.push(paras.length); startsOld.push({ i: paras.length, t: b.chapters[k].t }); paras.push(...(c.paras || [])); });
-  const starts = await splitEditor(paras, startsOld, b.title);
-  if (!starts) return;
+  chs.forEach((c, k) => {
+    base.push(paras.length); startsOld.push({ i: paras.length, t: b.chapters[k].t });
+    for (const x of b.chapters[k].secs || []) if (x.p > 0) startsOld.push({ i: paras.length + x.p, t: x.t, sec: true });
+    paras.push(...(c.paras || []));
+  });
+  const all = await splitEditor(paras, startsOld, b.title);
+  if (!all) return;
+  const starts = chapterStarts(all);
+  // only sections changed: keep the chapters as they are
+  if (starts.length === b.chapters.length && starts.every((x, k) => x.i === base[k])) {
+    b.chapters.forEach((c, k) => { const end = k + 1 < base.length ? base[k + 1] : paras.length; c.t = (starts[k].t || c.t).slice(0, 200); c.secs = secsFor(all, base[k], end, (c.secs?.[0]?.t) || c.t); });
+    queueWrite(bookId, { chapters: b.chapters }); secCache.clear();
+    const ns = b.chapters.reduce((a, c) => a + (c.secs?.length || 0), 0);
+    toast(`${b.chapters.length} chapters` + (ns ? ` · ${ns} sections` : '')); render();
+    return;
+  }
   const st = h('p', { class: 'mute' }, 'Analysing words…');
   const m = modal([h('h2', {}, b.title), st]); m.onclick = null;
   try {
     if (b.lang && b.lang !== LANG) setLang(b.lang);
     await loadLexicon();
-    const nch = chaptersFromStarts(paras, starts);
+    const nch = chaptersFromStarts(paras, all);
     await sleep(30);
     const a = analyseBook(nch, S.forms, S.lex, S.names, LANG);
     const chapters = [];
@@ -881,7 +912,7 @@ async function editChapters(bookId) {
       const assetId = await putJson({ title: nch[i].title, paras: nch[i].paras, ...a.chapters[i] });
       const summary = {};
       for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
-      chapters.push({ t: nch[i].title.slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
+      chapters.push({ t: nch[i].title.slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false, secs: nch[i].secs || null });
     }
     const counts = await putJson(a.bookCount);
     // global paragraph -> new chapter/paragraph
@@ -1007,7 +1038,7 @@ async function saveBook(chosen, meta, extra = {}, say = () => {}, getCover) {
     const assetId = await putJson({ title: chosen[i].title, paras: chosen[i].paras, ...a.chapters[i] });
     const summary = {};
     for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
-    chapters.push({ t: String(chosen[i].title || '').slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
+    chapters.push({ t: String(chosen[i].title || '').slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false, ...(chosen[i].secs ? { secs: chosen[i].secs } : {}) });
   }
   say('Saving…');
   const countsAsset = await putJson(a.bookCount);

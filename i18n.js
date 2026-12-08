@@ -48,7 +48,7 @@ const UI = {
     'Notes on the reference book': 'Notes sur le livre de référence', 'Old reference': 'Ancienne référence', 'Back to book': 'Retour au livre',
     'Loading…': 'Chargement…', 'Saving…': 'Enregistrement…', 'Loading chapters…': 'Chargement des chapitres…', 'Analysing words…': 'Analyse des mots…', 'Reading EPUB…': 'Lecture de l’EPUB…',
     'Preparing…': 'Préparation…', 'Connecting…': 'Connexion…', 'Saving cover…': 'Couverture…', 'Read mode': 'Lecture', 'Poem': 'Poème', 'Source': 'Source',
-    'Untitled': 'Sans titre', 'By chapter': 'Par chapitre', 'By section': 'Par section', 'Sections': 'Sections', 'Edit sections': 'Modifier les sections', 'Section title': 'Titre de la section', 'No sections': 'Aucune section', 'Learning': 'Apprentissage', 'Due': 'À revoir', 'Previous': 'Précédent', 'Next': 'Suivant',
+    'Untitled': 'Sans titre', 'By chapter': 'Par chapitre', 'By section': 'Par section', 'Section': 'Section', 'Sections': 'Sections', 'Edit sections': 'Modifier les sections', 'Section title': 'Titre de la section', 'No sections': 'Aucune section', 'Learning': 'Apprentissage', 'Due': 'À revoir', 'Previous': 'Précédent', 'Next': 'Suivant',
   },
   it: {
     'Learn': 'Impara', 'Review': 'Ripassa', 'Read': 'Leggi', 'Library': 'Biblioteca', 'Words': 'Parole', 'Home': 'Home',
@@ -96,7 +96,7 @@ const UI = {
     'Notes on the reference book': 'Note sul libro di riferimento', 'Old reference': 'Vecchio riferimento', 'Back to book': 'Torna al libro',
     'Loading…': 'Caricamento…', 'Saving…': 'Salvataggio…', 'Loading chapters…': 'Caricamento capitoli…', 'Analysing words…': 'Analisi delle parole…', 'Reading EPUB…': 'Lettura EPUB…',
     'Preparing…': 'Preparazione…', 'Connecting…': 'Connessione…', 'Saving cover…': 'Copertina…', 'Read mode': 'Lettura', 'Poem': 'Poesia', 'Source': 'Fonte',
-    'Untitled': 'Senza titolo', 'By chapter': 'Per capitolo', 'By section': 'Per sezione', 'Sections': 'Sezioni', 'Edit sections': 'Modifica sezioni', 'Section title': 'Titolo della sezione', 'No sections': 'Nessuna sezione', 'Learning': 'Apprendimento', 'Due': 'Da ripassare', 'Previous': 'Precedente', 'Next': 'Successivo',
+    'Untitled': 'Senza titolo', 'By chapter': 'Per capitolo', 'By section': 'Per sezione', 'Section': 'Sezione', 'Sections': 'Sezioni', 'Edit sections': 'Modifica sezioni', 'Section title': 'Titolo della sezione', 'No sections': 'Nessuna sezione', 'Learning': 'Apprendimento', 'Due': 'Da ripassare', 'Previous': 'Precedente', 'Next': 'Successivo',
   },
 };
 const PATTERNS = {
