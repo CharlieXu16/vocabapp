@@ -685,6 +685,21 @@ function homeSteps(books) {
         const idx = (start + k) % chs.length, c = chs[idx];
         let ch;
         try { ch = await getChapter(c.asset); } catch (e) { failed = failed || c; continue; }
+        if (studyBySec(b) && hasSecs(c)) {
+          let hit = false;
+          for (let k = 0; k < c.secs.length && !hit; k++) {
+            const u = await unitData(b, idx, k).catch(() => null); if (!u) continue;
+            const su = chapterStats(u), G = GROUPS.find((g) => (su.g[g.key]?.nw || 0) > 0);
+            if (!G) continue;
+            learnN.textContent = String(su.g[G.key].nw);
+            learnSub.textContent = `${c.t} · ${c.secs[k].t} · ${G.label}`;
+            learn.disabled = false;
+            learn.onclick = () => startStudy(bookId, idx, G.key, k).catch((e) => toast('Learn failed: ' + (e.message || e)));
+            hit = true;
+          }
+          if (hit) return;
+          continue;
+        }
         const st = chapterStats(ch);
         const G = GROUPS.find((g) => (st.g[g.key]?.nw || 0) > 0);
         if (!G) continue;
@@ -795,18 +810,19 @@ async function pickCover(bookId) {
 
 // ---------- manual chapters: mark where each chapter starts while looking at the book's pages ----------
 const CH_HEAD = /^\s*((chap(itre|ter)?|capitolo|part(ie|e)?|livre|libro|book|act[eo]?|scene|scène)\b|[IVXLC]{1,7}\.?\s*$|\d{1,3}\.?\s*$)/i;
-function splitEditor(paras, starts0, title) {
+function splitEditor(paras, starts0, title, unit = 'Chapter') {
+  const units = unit === 'Section' ? 'sections' : 'chapters';
   return new Promise((resolve) => {
     const starts = new Map(starts0.map((x) => [x.i, x.t || '']));
-    if (!starts.has(0)) starts.set(0, starts0[0]?.t || 'Chapter 1');
+    if (!starts.has(0)) starts.set(0, starts0[0]?.t || `${unit} 1`);
     const rows = [];
     const side = h('div', { class: 'spside' });
     const flow = h('div', { class: 'spflow' });
     const count = h('span', { class: 'mute small' });
-    const defTitle = (i) => { const t = (paras[i] || '').trim(); return t.length <= 80 ? t : `Chapter ${[...starts.keys()].filter((k) => k < i).length + 1}`; };
+    const defTitle = (i) => { const t = (paras[i] || '').trim(); return t.length <= 80 ? t : `${unit} ${[...starts.keys()].filter((k) => k < i).length + 1}`; };
     const drawSide = () => {
       const ks = [...starts.keys()].sort((a, b) => a - b);
-      count.textContent = `${ks.length} chapters`;
+      count.textContent = `${ks.length} ${units}`;
       side.replaceChildren(...ks.map((k, n) => h('button', { class: 'spch', onclick: () => rows[k].scrollIntoView({ block: 'start', behavior: 'smooth' }) }, h('span', { class: 'mute small' }, String(n + 1)), h('span', {}, starts.get(k) || '—'))));
     };
     const paint = (i) => {
@@ -814,8 +830,8 @@ function splitEditor(paras, starts0, title) {
       r.classList.toggle('start', on);
       r.querySelector('.sphead')?.remove();
       if (on) {
-        const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
-        r.prepend(h('div', { class: 'sphead' }, inp, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': 'Remove chapter start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
+        const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: unit === 'Section' ? 'Section title' : 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
+        r.prepend(h('div', { class: 'sphead' }, inp, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': unit === 'Section' ? 'Remove section start' : 'Remove chapter start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
       }
     };
     paras.forEach((p, i) => {
@@ -828,9 +844,9 @@ function splitEditor(paras, starts0, title) {
     const auto = () => {
       let n = 0;
       paras.forEach((p, i) => { if (i && p.trim().length < 80 && CH_HEAD.test(p) && !starts.has(i)) { starts.set(i, p.trim()); paint(i); n++; } });
-      drawSide(); toast(n ? `${n} chapter starts found` : 'Nothing found');
+      drawSide(); toast(n ? `${n} ${unit.toLowerCase()} starts found` : 'Nothing found');
     };
-    const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || 'Chapters'), count),
+    const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || (unit === 'Section' ? 'Sections' : 'Chapters')), count),
       h('div', { style: 'display:flex;gap:8px' }, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim() }))); } }, 'Done'))),
       h('div', { class: 'spbody' }, side, flow)]);
@@ -883,6 +899,45 @@ async function editChapters(bookId) {
   } catch (e) { st.className = 'err'; st.textContent = 'Failed: ' + (e.message || e); m.append(h('button', { onclick: () => m.remove() }, 'Close')); }
 }
 
+// ---------- sections inside a chapter: c.secs = [{ t, p }] (p = first paragraph; the first one starts at 0) ----------
+const hasSecs = (c) => (c?.secs || []).length > 1;
+const secRange = (c, ch, k) => { const s = c.secs, end = k + 1 < s.length ? s[k + 1].p : (ch.paras || []).length; return [s[k].p, end]; };
+const secCache = new Map();
+// the words of one section: same entries as the chapter's (level, lemma), counted in that section only
+async function unitData(b, chIdx, sec) {
+  const c = b.chapters[chIdx];
+  const ch = await getChapter(c.asset);
+  if (sec == null || !hasSecs(c) || !c.secs[sec]) return ch;
+  const [p0, p1] = secRange(c, ch, sec);
+  const key = `${c.asset}:${p0}:${p1}`;
+  if (secCache.has(key)) return secCache.get(key);
+  await loadLexicon();
+  const paras = (ch.paras || []).slice(p0, p1);
+  const a = analyseBook([{ title: c.secs[sec].t, paras }], S.forms, S.lex, S.names, LANG).chapters[0];
+  const words = {};
+  for (const [l, e] of Object.entries(a.words)) if (ch.words[l]) words[l] = { ...ch.words[l], c: e.c };
+  const out = { ...ch, paras, words, tokens: a.tokens, p0 };
+  secCache.set(key, out);
+  return out;
+}
+async function editSections(bookId, chIdx, after) {
+  const b = S.books.get(bookId); const c = b?.chapters[chIdx]; if (!c) return;
+  const ch = await getChapter(c.asset);
+  const paras = ch.paras || [];
+  const starts = await splitEditor(paras, (c.secs || []).map((x) => ({ i: x.p, t: x.t })), c.t, 'Section');
+  if (!starts) return;
+  c.secs = starts.length > 1 ? starts.map((x, n) => ({ t: (x.t || `${n + 1}`).slice(0, 200), p: x.i })) : null;
+  queueWrite(bookId, { chapters: b.chapters });
+  toast(c.secs ? `${c.secs.length} sections` : 'No sections');
+  after ? after() : render();
+}
+const studyBySec = (b) => b.studyBy === 'section';
+function studyBySeg(id, b) {
+  if (!(b.chapters || []).some(hasSecs)) return null;
+  const set = (x) => { if ((b.studyBy || 'chapter') === x) return; b.studyBy = x; queueWrite(id, { studyBy: x }); render(); };
+  return h('span', { class: 'seg studyby' }, h('button', { class: studyBySec(b) ? '' : 'on', onclick: () => set('chapter') }, 'By chapter'), h('button', { class: studyBySec(b) ? 'on' : '', onclick: () => set('section') }, 'By section'));
+}
+
 // ---------- chapters: rename / delete ----------
 function manageChapters(bookId) {
   const b = S.books.get(bookId); if (!b) return;
@@ -899,7 +954,8 @@ function manageChapters(bookId) {
             h('button', { onclick: () => cm.remove() }, 'Cancel'),
             h('button', { class: 'primary danger', onclick: () => { cm.remove(); deleteChapter(bookId, i); draw(); } }, 'Delete'))]);
       } }, '×');
-      return h('div', { class: 'chmrow' }, h('span', { class: 'small mute chmn' }, String(i + 1)), inp, del);
+      const secB = h('button', { class: 'small chsec', onclick: () => editSections(bookId, i, draw) }, hasSecs(c) ? `${c.secs.length} sections` : 'Sections');
+      return h('div', { class: 'chmrow' }, h('span', { class: 'small mute chmn' }, String(i + 1)), inp, secB, del);
     }));
   };
   draw();
@@ -1074,6 +1130,7 @@ function renderBook(id) {
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     b.kind === 'poems' ? poemModeSeg(id, b) : null,
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
+    studyBySeg(id, b),
     moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
@@ -1109,6 +1166,7 @@ function fillChapter(box, bookId, b, c, idx, ch) {
       h('span', { class: 'cno' }, ROMAN(idx + 1)), h('span', { class: 'ct' }, c.t), h('span', { class: 'small mute' }, `${(st.cov * 100).toFixed(0)}%`), h('span', { class: 'cdone' }, '✓ Done'), h('span', { class: 'chev' }, '▾')));
     return;
   }
+  const bySec = studyBySec(b) && hasSecs(c);
   const doneBtn = h('button', { class: 'small ' + (c.done ? 'primary' : ''), onclick: () => { c.done = !c.done; S.openDone?.delete(key); queueWrite(bookId, { chapters: b.chapters }); fillChapter(box, bookId, b, c, idx, ch); } }, c.done ? '✓ Done' : 'Mark done');
   box.replaceChildren(
     h('div', { class: 'chead' },
@@ -1117,14 +1175,38 @@ function fillChapter(box, bookId, b, c, idx, ch) {
         h('span', { class: 'ct' }, c.t),
         h('span', { class: 'cov small mute' }, `Coverage ${(st.cov * 100).toFixed(1)}% · ${(st.covL * 100).toFixed(1)}% with Studying`)),
       h('div', { class: 'cact' }, h('button', { class: 'small', onclick: () => openReader(bookId, idx, 0) }, 'Read'), doneBtn)),
-    h('div', { class: 'groups' }, GROUPS.map((G) => {
-      const x = st.g[G.key] || { nw: 0, rv: 0, sure: 0 };
-      const n = x.nw + x.rv;
-      return h('div', { class: 'gtile' + (n ? '' : ' zero') },
-        h('button', { class: `grp lv${G.key}`, disabled: !n && !x.sure, onclick: () => go({ name: 'words', filter: { bookId, chIdx: idx, gKey: G.key } }) },
-          h('b', {}, G.label), h('span', { class: 'gnum' }, String(x.nw)), h('span', { class: 'small mute' }, x.rv ? `new · ${x.rv} seen` : 'new')),
-        n ? h('button', { class: 'gsure', 'aria-label': G.label + ' mark all Sure', onclick: () => bulkSure(ch, G, box, bookId, b, c, idx) }, 'All Sure') : null);
-    })));
+    ...[bySec ? null : groupTiles(st, ch, bookId, b, c, idx, null),
+      hasSecs(c) ? sectionList(bookId, b, c, idx, ch, bySec) : null].filter(Boolean));
+}
+function groupTiles(st, ch, bookId, b, c, idx, sec) {
+  return h('div', { class: 'groups' }, GROUPS.map((G) => {
+    const x = st.g[G.key] || { nw: 0, rv: 0, sure: 0 };
+    const n = x.nw + x.rv;
+    return h('div', { class: 'gtile' + (n ? '' : ' zero') },
+      h('button', { class: `grp lv${G.key}`, disabled: !n && !x.sure, onclick: () => go({ name: 'words', filter: { bookId, chIdx: idx, gKey: G.key, ...(sec != null ? { sec } : {}) } }) },
+        h('b', {}, G.label), h('span', { class: 'gnum' }, String(x.nw)), h('span', { class: 'small mute' }, x.rv ? `new · ${x.rv} seen` : 'new')),
+      n ? h('button', { class: 'gsure', 'aria-label': G.label + ' mark all Sure', onclick: () => bulkSure(ch, G, null, bookId, b, c, idx) }, 'All Sure') : null);
+  }));
+}
+// sections of a chapter on the book page: fold open / shut; with "By section" each one has its own level tiles
+function sectionList(bookId, b, c, idx, ch, bySec) {
+  S.secOpen = S.secOpen || new Map();
+  const key = bookId + ':' + idx;
+  const open = S.secOpen.has(key) ? S.secOpen.get(key) : bySec;
+  const body = h('div', { class: 'secs' });
+  const tog = h('button', { class: 'sectog' + (open ? ' open' : ''), 'aria-expanded': String(open), onclick: () => { S.secOpen.set(key, !open); const box = tog.closest('.chap'); fillChapter(box, bookId, b, c, idx, ch); } },
+    h('span', { class: 'chev' }, '▸'), h('span', {}, `${c.secs.length} sections`));
+  if (open) {
+    c.secs.forEach((x, k) => {
+      const row = h('div', { class: 'secrow' },
+        h('div', { class: 'shead' }, h('span', { class: 'sno small mute' }, `${idx + 1}.${k + 1}`), h('span', { class: 'st' }, x.t || `${k + 1}`),
+          h('button', { class: 'small', onclick: () => go({ name: 'read', bookId, ch: idx, sp: 0, findP: x.p }) }, 'Read')));
+      body.append(row);
+      if (bySec) unitData(b, idx, k).then((u) => { if (row.isConnected) row.append(groupTiles(chapterStats(u), u, bookId, b, c, idx, k)); }).catch(() => {});
+    });
+    body.append(h('button', { class: 'small ghost secedit', onclick: () => editSections(bookId, idx) }, 'Edit sections'));
+  }
+  return h('div', { class: 'secwrap' }, tog, body);
 }
 function bulkSure(ch, G, box, bookId, b, c, idx) {
   const lemmas = Object.entries(ch.words).filter(([l, e]) => e.g === G.key && S.words.get(l)?.s !== 'S').map(([l]) => l);
@@ -1146,16 +1228,16 @@ async function bookCounts(bookId) {
   try { const id = await putJson(counts); b.counts = id; queueWrite(bookId, { counts: id }); countsCache.set(id, counts); } catch (e) { /* keep in memory only */ }
   return counts;
 }
-async function startStudy(bookId, chIdx, gKey) {
+async function startStudy(bookId, chIdx, gKey, sec) {
   const b = S.books.get(bookId);
   const c = b.chapters[chIdx];
-  const [ch, counts] = await Promise.all([getChapter(c.asset), bookCounts(bookId)]);
+  const [ch, counts] = await Promise.all([unitData(b, chIdx, sec), bookCounts(bookId)]);
   const minC = settings().minCount;
   const items = Object.entries(ch.words)
     .filter(([l, e]) => e.g === gKey && !S.words.get(l)?.s && e.c >= minC)
     .sort((x, y) => (counts[y[0]] || 0) - (counts[x[0]] || 0) || y[1].c - x[1].c)
     .map(([l]) => l);
-  S.view = { name: 'study', bookId, chIdx, gKey, ch, counts, items, i: 0, history: [], done: 0, title: `${c.t} · ${GROUPS.find((g) => g.key === gKey).label}` };
+  S.view = { name: 'study', bookId, chIdx, sec, gKey, ch, counts, items, i: 0, history: [], done: 0, title: `${c.t}${sec != null && c.secs?.[sec] ? ' · ' + c.secs[sec].t : ''} · ${GROUPS.find((g) => g.key === gKey).label}` };
   startTick();
   render();
   window.scrollTo(0, 0);
@@ -1853,7 +1935,7 @@ async function renderWords() {
   const f = v.filter;
   const b = f ? S.books.get(f.bookId) : null;
   const back = () => (f ? go({ name: 'book', id: f.bookId }) : go({ name: 'home' }));
-  const title = f && b ? `${b.chapters[f.chIdx].t}` : 'Words';
+  const title = f && b ? `${b.chapters[f.chIdx].t}${f.sec != null && b.chapters[f.chIdx].secs?.[f.sec] ? ' · ' + b.chapters[f.chIdx].secs[f.sec].t : ''}` : 'Words';
   $app.append(topBar(title, back, null, true));
   const wrap = h('div', { class: 'wrap fixed wpage' });
   $app.append(wrap);
@@ -1862,7 +1944,7 @@ async function renderWords() {
   if (f && b) {
     const tabs = h('div', { class: 'tabs' }, GROUPS.map((G) => h('button', { class: 'tab' + (G.key === f.gKey ? ' on' : ''), onclick: () => go({ ...v, filter: { ...f, gKey: G.key } }) }, G.label)));
     wrap.append(tabs);
-    const ch = await getChapter(b.chapters[f.chIdx].asset);
+    const ch = await unitData(b, f.chIdx, f.sec);
     if (S.view !== v) return;
     const minC = settings().minCount;
     rows = Object.entries(ch.words).filter(([, e]) => e.g === f.gKey && e.c >= minC).sort((x, y) => y[1].c - x[1].c)
@@ -1871,7 +1953,7 @@ async function renderWords() {
     rows = [...S.words.entries()].filter(([, e]) => e.s === 'L' || e.s === 'S').sort((x, y) => (y[1].u || 0) - (x[1].u || 0)).map(([l, e]) => ({ lemma: l, lv: e.lv, isNew: false }));
   }
   const q = h('input', { type: 'search', class: 'search', placeholder: 'Search', value: v.q || '', oninput: () => { v.q = q.value; draw(); } });
-  const startBtn = f ? h('button', { class: 'primary', onclick: () => startStudy(f.bookId, f.chIdx, f.gKey) }, 'Start learning') : null;
+  const startBtn = f ? h('button', { class: 'primary', onclick: () => startStudy(f.bookId, f.chIdx, f.gKey, f.sec) }, 'Start learning') : null;
   wrap.append(h('div', { class: 'wltools' }, q, startBtn));
   const colL = h('div', { class: 'wcol' }), colS = h('div', { class: 'wcol' });
   wrap.append(h('div', { class: 'wlist' }, colL, colS));
@@ -3873,7 +3955,15 @@ function renderPoemBook(id) {
       poemModeSeg(id, b),
       moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']])),
     bookmarksRow(id), bookNotesRow(id),
-    h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => h('li', {}, h('button', { onclick: () => openReader(id, i, 0) }, h('span', {}, c.t || `${i + 1}`), b.pos?.ch === i ? h('span', { class: 'small mute' }, '·') : null)))));
+    h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => {
+      S.secOpen = S.secOpen || new Map();
+      const key = id + ':' + i, open = !!S.secOpen.get(key);
+      return h('li', { class: hasSecs(c) ? 'hassec' + (open ? ' open' : '') : '' },
+        h('div', { class: 'ptrow' },
+          hasSecs(c) ? h('button', { class: 'ptchev', 'aria-expanded': String(open), 'aria-label': 'Sections', onclick: () => { S.secOpen.set(key, !open); render(); } }, '▸') : null,
+          h('button', { onclick: () => openReader(id, i, 0) }, h('span', {}, c.t || `${i + 1}`), b.pos?.ch === i ? h('span', { class: 'small mute' }, '·') : null)),
+        hasSecs(c) && open ? h('ol', { class: 'ptsec' }, c.secs.map((x) => h('li', {}, h('button', { onclick: () => go({ name: 'read', bookId: id, ch: i, sp: 0, findP: x.p }) }, h('span', {}, x.t))))) : null);
+    })));
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
 }
 
