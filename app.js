@@ -2099,7 +2099,7 @@ function renderSettings() {
   if (cl && cl !== LANG && enabledLangs().includes(cl)) setLang(cl, true);
   S.ready = true;
   window.__vaReady = true;
-  window.__va = { go, S, setLang, lookupWord, setTouch: (x) => { TOUCH_DEV = x; } };
+  window.__va = { go, S, setLang, lookupWord, sentenceBoxes, setTouch: (x) => { TOUCH_DEV = x; } };
   render();
   loadLexicon().then(() => migratePoems()).catch((e) => console.warn(e));
 })();
@@ -2377,7 +2377,7 @@ function inkThumb(key, sp, step) {
   if (fl && S.view?.name === 'read' && (isRef ? S.view.refKey : `${S.view.bookId}-${S.view.ch}`) === key) {
     const c = fl.cloneNode(true);
     c.style.transition = 'none'; c.style.transform = `translateX(${-sp * step}px)`; c.style.opacity = '.55';
-    c.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    c.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
     inner.append(c);
   }
   const cv = h('canvas', { width: W, height: H, style: 'position:absolute;inset:0' });
@@ -3226,7 +3226,7 @@ function paperRegion(fr, flow, sp, step, x0, w, extra = '') {
   const c = flow.cloneNode(true);
   c.style.transition = 'none'; c.style.width = fr.W + 'px'; c.style.right = 'auto';
   c.style.transform = `translateX(${-sp * step}px)`;
-  c.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+  c.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
   // poems: word spans carry no colour there, so the moving copies can be plain text (far less to lay out per turn)
   if (flow.closest('.reader.poem')) c.querySelectorAll('p').forEach((p) => { if (!p.querySelector('.hl,.hlc')) p.textContent = p.textContent; });
   win.append(c); f.append(win);
@@ -3474,16 +3474,15 @@ function startReadAloud(v, pages, flow, draw) {
   const CH = 25;
   const ra = { v, i: firstVisibleSentence(pages, flow, sents), paused: false, gen: 0, sentTo: 0 };
   const mark = (i) => {
-    flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    flow.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
     try { CSS.highlights?.delete('rd'); } catch (e) { /* ignore */ }
     const s2 = sents[i]; if (!s2) return;
     const pe = flow.querySelector(`p[data-p="${s2.p}"]`); if (!pe) return;
     let first = null;
     let last = null;
     for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { first = first || sp; last = sp; } }
-    // one even highlight over the whole sentence (spaces included), so word boxes never overlap
-    // tint the words of the sentence being read (iPad Safari does not paint ::highlight on unselectable text)
-    if (first) for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) sp.classList.add('rdcur'); }
+    // one even fill per line behind the sentence (like a highlight), translucent so level tints still show through
+    if (first) sentenceBoxes(flow, first, last);
     // turn the page when the sentence starts beyond it
     if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
   };
@@ -3536,7 +3535,7 @@ function startReadAloud(v, pages, flow, draw) {
     try { if (S.tts) S.tts.stop(); } catch (e) { /* ignore */ }
     try { speechSynthesis.cancel(); } catch (e) { /* ignore */ }
     try { typeof ra.offLine === 'function' && ra.offLine(); typeof ra.offState === 'function' && ra.offState(); } catch (e) { /* ignore */ }
-    flow.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+    flow.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
     try { CSS.highlights?.delete('rd'); } catch (e) { /* ignore */ }
     if (S.readAloud === ra) S.readAloud = null;
     v.drawRead?.();
@@ -3836,6 +3835,21 @@ function paintNotes(flow, bookId, chIdx, ref) {
   noteBoxes(flow);
 }
 // highlight fill drawn per line (one box per line, rounded only at the line's two ends) behind the text
+function sentenceBoxes(flow, first, last) {
+  for (const el of flow.querySelectorAll('.rabox')) el.remove();
+  const fr = flow.getBoundingClientRect(); if (!fr.width) return;
+  const r = new Range(); r.setStartBefore(first); r.setEndAfter(last);
+  const lines = [];
+  for (const q of r.getClientRects()) {
+    if (q.width < 1 || q.height < 1) continue;
+    const L = lines.find((x) => Math.abs(x.top - q.top) < 4 && q.left <= x.right + 24 && q.right >= x.left - 24);
+    if (L) { L.left = Math.min(L.left, q.left); L.right = Math.max(L.right, q.right); L.top = Math.min(L.top, q.top); L.bottom = Math.max(L.bottom, q.bottom); }
+    else lines.push({ left: q.left, right: q.right, top: q.top, bottom: q.bottom });
+  }
+  const frag = document.createDocumentFragment();
+  for (const L of lines) frag.append(h('div', { class: 'rabox', style: `left:${(L.left - fr.left - 2).toFixed(1)}px;top:${(L.top - fr.top).toFixed(1)}px;width:${(L.right - L.left + 4).toFixed(1)}px;height:${(L.bottom - L.top).toFixed(1)}px` }));
+  flow.append(frag);
+}
 function noteBoxes(flow) {
   for (const el of flow.querySelectorAll('.hlbox')) el.remove();
   const fr = flow.getBoundingClientRect();
