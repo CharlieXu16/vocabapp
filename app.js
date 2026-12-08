@@ -529,6 +529,12 @@ function speak(text, kind = 'word') {
   }
   return deviceSpeak(list);
 }
+// leaving a page silences whatever it was saying (the reader's read-aloud stops in go())
+function stopSound() {
+  clearTimeout(S.ttsWatch);
+  try { S.tts?.stop(); } catch (e) { /* ignore */ }
+  try { if (typeof speechSynthesis !== 'undefined' && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+}
 // word first, then sentences, each with its own source
 async function speakSeq(word, sents) {
   if (word) await speak(word, 'word');
@@ -606,7 +612,7 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick();
+function go0(view) { closeLookup(); if (view.name !== S.view.name || view.name !== 'read') stopSound(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick();
   const from = S.view.name, old = S.view; old._y = window.scrollY || 0; const back = !!view._back;
   // going back to a page that opened by zooming out of a card: the page you leave shrinks back into that card
   let shrink = null;
@@ -1080,8 +1086,38 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
       paras.forEach((p, i) => { if (i && p.trim().length < 80 && CH_HEAD.test(p) && !starts.has(i)) { starts.set(i, p.trim()); paint(i); n++; } });
       drawSide(); toast(n ? `${n} ${unit.toLowerCase()} starts found` : 'Nothing found');
     };
+    // AI split: your own instructions ("chapters start with a line in capitals", "Roman numerals are sections"…)
+    const aiSplit = () => {
+      const ta = h('textarea', { class: 'ctext', rows: 4 }); ta.value = settings().splitPrompt || '';
+      const msg = h('p', { class: 'small mute', style: 'min-height:1.2em;margin:8px 0 0' });
+      const run = h('button', { class: 'primary', onclick: async () => {
+        const guide = ta.value.trim(); saveSettings({ splitPrompt: guide || null });
+        if (!S.sample) { msg.textContent = 'Add an API key in Settings → AI'; return; }
+        // headings are short lines: send the short paragraphs (index + start), plus a peek at the long ones around them
+        const cand = []; paras.forEach((p0, i) => { const t = p0.trim().replace(/\s+/g, ' '); if (t.length <= 120) cand.push(`${i}|${t.slice(0, 90)}`); else if (cand.length && !cand[cand.length - 1].endsWith('…')) cand.push(`${i}|${t.slice(0, 40)}…`); });
+        const lines = cand.slice(0, 2500);
+        const prompt = `You split a book into chapters${kinds ? ' and sections' : ''}. Below are its paragraphs as "index|text" (long paragraphs are cut and end with …; most body text is left out). Decide which paragraphs START a ${unit.toLowerCase()}${kinds ? ' (or a section inside a chapter)' : ''}.\n` +
+          (guide ? `The reader's instructions (follow them first): ${guide}\n` : 'Typical starts: headings like "Chapitre 1", "I.", "CHAPTER ONE", a short line in capitals, a numbered line.\n') +
+          `Reply with one line per start, nothing else, in this form:\nindex|title${kinds ? '|S   (add |S only for a section)' : ''}\nUse the heading text as the title (tidy it, keep the book's language). Paragraph 0 always starts the first ${unit.toLowerCase()}.\n\n` + lines.join('\n');
+        run.disabled = true; msg.textContent = 'Asking AI…';
+        try {
+          const r = await S.sample(prompt);
+          const got = String(r?.text || '').split(/\n+/).map((l) => l.trim().match(/^(\d+)\s*\|\s*(.*?)(\s*\|\s*S)?$/i)).filter(Boolean).map((x) => ({ i: +x[1], t: x[2].trim(), sec: !!x[3] })).filter((x) => x.i >= 0 && x.i < paras.length);
+          if (!got.length) { msg.textContent = 'No chapter starts found'; run.disabled = false; return; }
+          for (const k of [...starts.keys()]) { starts.delete(k); isSec.delete(k); if (rows[k]) paint(k); }
+          if (!got.some((x) => x.i === 0)) got.unshift({ i: 0, t: (paras[0] || '').trim().length <= 80 ? paras[0].trim() : `${unit} 1` });
+          for (const x of got) { starts.set(x.i, x.t.slice(0, 200)); if (x.sec && x.i && kinds) isSec.add(x.i); }
+          for (const k of starts.keys()) if (rows[k]) paint(k);
+          drawSide(); am.remove();
+          const nc = got.filter((x) => !x.sec).length, ns = got.length - nc;
+          toast(`${nc} ${units}` + (ns ? ` · ${ns} sections` : ''));
+        } catch (e) { msg.textContent = 'AI failed: ' + (e?.message || e); run.disabled = false; }
+      } }, 'Split');
+      const am = modal([h('h2', {}, 'AI split'), ta, msg, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:12px' }, h('button', { onclick: () => am.remove() }, 'Cancel'), run)]);
+      setTimeout(() => ta.focus(), 30);
+    };
     const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || (unit === 'Section' ? 'Sections' : 'Chapters')), count),
-      h('div', { style: 'display:flex;gap:8px;align-items:center' }, kinds ? (() => { const sg = h('span', { class: 'seg spmode' }); const draw = () => sg.replaceChildren(h('button', { class: newSec ? '' : 'on', onclick: () => { newSec = false; draw(); } }, 'Split chapters'), h('button', { class: newSec ? 'on' : '', onclick: () => { newSec = true; draw(); } }, 'Split sections')); draw(); return sg; })() : null, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, kinds ? (() => { const sg = h('span', { class: 'seg spmode' }); const draw = () => sg.replaceChildren(h('button', { class: newSec ? '' : 'on', onclick: () => { newSec = false; draw(); } }, 'Split chapters'), h('button', { class: newSec ? 'on' : '', onclick: () => { newSec = true; draw(); } }, 'Split sections')); draw(); return sg; })() : null, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: aiSplit }, 'AI split'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim(), ...(isSec.has(i) ? { sec: true } : {}) }))); } }, 'Done'))),
       h('div', { class: 'spbody' }, side, flow)]);
     m.classList.add('splitm'); m.onclick = null;
@@ -4619,6 +4655,7 @@ function lookupWord(lemma, o = {}) {
 }
 function closeLookup(anim) {
   const els = [...document.querySelectorAll('aside.lookup')]; LK.el = null; LK.stack = [];
+  if (els.length && S.view?.name !== 'read') stopSound();
   for (const x of els) { if (anim && x.animate) lkOut(x); else x.remove(); }
 }
 function popLookup() { if (LK.stack.length > 1) { LK.stack.pop(); drawLookup(false, true); } else closeLookup(true); }
