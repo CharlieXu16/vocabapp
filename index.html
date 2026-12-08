@@ -695,6 +695,25 @@ button.secedit{align-self:flex-start;border:0;background:transparent;padding:2px
 .lookup .lkbody{padding-left:18px;padding-right:18px}
 .top{padding-left:10px;padding-right:10px}
 }
+/* v51 phone controls */
+@media (max-width:600px){
+.top{gap:0}
+.top button.icon{min-width:34px;padding:6px 5px;font-size:20px}
+.top>button.icon:first-child{margin-left:-6px}
+.top>button.icon:last-of-type{margin-right:-6px}
+.top .title{font-size:14px;margin:0 4px}
+button{font-size:14px;padding:8px 12px;min-height:40px}
+button.small,.cact button{font-size:13px;padding:0 12px;min-height:34px}
+.actions button{font-size:14px;letter-spacing:.14em;min-height:52px}
+.seg button{font-size:11px;padding:7px 5px}
+.grp b{font-size:14px}
+.gsure{font-size:10px;letter-spacing:.12em}
+.selpop button{padding:9px 11px;font-size:12px}
+}
+/* v51: no sideways rubber-band of the whole app; only real scrollers move sideways */
+html,body{overscroll-behavior:none;overflow-x:hidden}
+body{touch-action:pan-y pinch-zoom}
+.top.rtop.autohide:not(.show){box-shadow:none!important}
 </style>
 
 </head>

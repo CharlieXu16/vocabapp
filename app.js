@@ -569,7 +569,7 @@ function toast(msg, action) {
 function topBar(title, back, extra, withUndo) {
   const undo = withUndo ? iconBtn(ICON_UNDO, 'Undo', undoLast, { disabled: !S.undo.length }) : null;
   return h('div', { class: 'top' },
-    back ? h('button', { class: 'ghost icon', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
+    back ? h('button', { class: 'ghost icon backbtn', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
     h('div', { class: 'title' }, title),
     extra || null, undo,
     searchBtn(),
@@ -621,6 +621,7 @@ function applyUiLang() { const u = settings().uiLang || 'en'; setUiLang(u === 'a
 function render() {
   try { applyUiLang(); } catch (e) { console.warn('ui lang', e); }
   const v = S.view;
+  if (v?.name !== 'read') chromeColour(null);
   trackNav(v);
   if (v.name !== 'read') document.documentElement.classList.remove('csread');
   { const H = document.documentElement, t = isDark() ? '' : (settings().studyBg || 'white'); for (const k of ['grey', 'paper', 'night']) H.classList.toggle('th-' + k, v.name !== 'read' && t === k); }
@@ -2230,14 +2231,14 @@ async function renderReader() {
   const erUp = (e) => { if (!erDown) return; const tap = Date.now() - erDown < 300; erDown = 0; if (tap) erLock = !erLock; v.eraser = erLock; erSet(); };
   erBtn.addEventListener('pointerup', erUp); erBtn.addEventListener('pointercancel', erUp);
   erBtn.addEventListener('contextmenu', (e) => e.preventDefault());
-  const foot = h('div', { class: 'rfoot' }, erBtn, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
+  const foot = h('div', { class: 'rfoot' }, PEN_DEV() ? erBtn : null, iconBtn(ICON_PREV, 'Previous page', () => v.turn?.(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => v.turn?.(1)));
   const ink = h('canvas', { class: 'ink' });
   pages.append(ink);
   const live = makeLive(pages);
   const mainPane = h('div', { class: 'rpane' }, pages, foot);
   const row = h('div', { class: 'rrow' }, mainPane);
   stage.append(row);
-  if (v.dual || v.poem) stage.classList.add('dual');
+  if (v.dual || (v.poem && !isPhone())) stage.classList.add('dual');
   if (v.poem) stage.classList.add('poem');
   // the top bar hides while reading; a finger (or mouse) tap in the top strip brings it back over the page for a while
   const barShow = (on) => {
@@ -2254,7 +2255,7 @@ async function renderReader() {
   stage.addEventListener('mousemove', (e) => { if (e.clientY - stage.getBoundingClientRect().top < 18 && !tb.classList.contains('show')) barShow(true); });
   $app.append(stage);
   if (v.dual) mountRef(v, b, row, stage);
-  if (v.poem) mountNotePage(v, b, row, stage);
+  if (v.poem && !isPhone()) mountNotePage(v, b, row, stage);
   mountPostits(v, b, stage);
   flow.append(h('p', { class: 'mute' }, 'Loading…'));
   const [ch0] = await Promise.all([getChapter(c.asset), loadLexicon()]);
@@ -2876,6 +2877,22 @@ function refRow(id) {
 // book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back
 let flipCleanup = null;
 // computers slide; touch devices can turn pages like paper
+// handwriting only where a Pencil can be: a touch screen of tablet size (not a phone, not a computer)
+const isPhone = () => Math.min(innerWidth, innerHeight) < 600;
+const PEN_DEV = () => TOUCH_DEV && !isPhone();
+// phone: swipe right from the left edge = Back (the reader keeps its own page swipes)
+(() => {
+  let sx = null, sy = 0, t0 = 0;
+  addEventListener('touchstart', (e) => { const t = e.touches[0]; sx = e.touches.length === 1 && t.clientX < 28 && S.view?.name !== 'read' ? t.clientX : null; sy = t?.clientY; t0 = Date.now(); }, { passive: true });
+  addEventListener('touchend', (e) => {
+    if (sx == null) return; const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = Math.abs(t.clientY - sy); sx = null;
+    if (dx > 70 && dy < 60 && Date.now() - t0 < 700) {
+      if (document.querySelector('.modal')) return;
+      if (LK.el?.isConnected) { popLookup?.(); return; }
+      document.querySelector('.top > button.backbtn')?.click();
+    }
+  }, { passive: true });
+})();
 let TOUCH_DEV = (() => { try { return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
 const turnMode = () => rset().turn || 'flip';
 // the paper is the whole reader stage, so margins turn with the text
@@ -3242,6 +3259,15 @@ function sharedPage(pages, mode, allowTwo) {
   if (W < avW - 1 || H < avH - 1) { pages.style.flex = 'none'; pages.style.width = W + 'px'; pages.style.height = H + 'px'; pages.style.marginLeft = pages.style.marginRight = 'auto'; }
   return { W, H, two, gap };
 }
+// the strip under the clock (home-screen app) takes the colour of the page being read, and returns to normal elsewhere
+function chromeColour(c) {
+  document.body.style.background = c || '';
+  document.documentElement.style.background = c || '';
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) {
+    if (!m.dataset.orig) m.dataset.orig = m.getAttribute('content');
+    m.setAttribute('content', c || m.dataset.orig);
+  }
+}
 function applyReadStyle(stage, flow) {
   const rs = rset();
   stage.className = `reader bg-${rbg()}` + ['dual', 'poem', 'cs', 'pen'].filter((k) => stage.classList.contains(k)).map((k) => ' ' + k).join('');
@@ -3256,6 +3282,7 @@ function applyReadStyle(stage, flow) {
   // the reading top bar takes the page colour, no separate strip
   const tb = document.querySelector('.top.rtop');
   if (tb) { const cs = getComputedStyle(stage); tb.style.background = cs.getPropertyValue('--rbg'); tb.style.color = cs.getPropertyValue('--rfg'); }
+  try { chromeColour(getComputedStyle(stage).getPropertyValue('--rbg').trim() || null); } catch (e) { /* ignore */ }
 }
 function paintWords(flow, only) {
   for (const sp of flow.querySelectorAll(only ? `.w[data-l="${CSS.escape(only)}"]` : '.w[data-l]')) {
