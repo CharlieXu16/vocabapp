@@ -592,17 +592,35 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name; S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view); }
-// page transitions: a new page opens with a small zoom-in, Back slides the previous page in from the left
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name; if (!view._back) snapPage(S.view); S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view); }
+// a still picture (DOM copy) of the page being left, shown underneath while swiping back to it
+function snapPage(v) {
+  if (!v || v.name === 'read') { if (v) v._snap = null; return; }
+  try { v._snap = { node: $app.cloneNode(true), y: window.scrollY || 0 }; } catch (e) { v._snap = null; }
+  const withSnap = navHist.filter((x) => x._snap); if (withSnap.length > 8) withSnap[0]._snap = null;
+}
+// page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
+const lastTap = { t: 0, r: null };
+addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }, true);
 function pageAnim(from, view) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
-  const back = !!view._back || view._swipe;
-  const kf = view.name === 'read' ? [{ opacity: 0 }, { opacity: 1 }]
-    : back ? [{ transform: 'translateX(-28%)', opacity: 0.5 }, { transform: 'none', opacity: 1 }]
-    : [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
+  const back = !!view._back;
+  if (view._swiped) { view._swiped = false; return; } // the swipe already moved it into place
+  const r = !back && Date.now() - lastTap.t < 700 ? lastTap.r : null;
+  let kf, dur = back ? 260 : 300;
+  if (view.name === 'read') { kf = [{ opacity: 0 }, { opacity: 1 }]; dur = 220; }
+  else if (back) kf = [{ transform: 'translateX(-28%)', opacity: 0.5 }, { transform: 'none', opacity: 1 }];
+  else if (r) {
+    // grow out of the card or button that was tapped (like opening an album)
+    const a = $app.getBoundingClientRect(), H = Math.min(a.height, innerHeight), W = a.width;
+    const t = Math.max(0, r.top - a.top), l = Math.max(0, r.left - a.left), rr = Math.max(0, W - (r.right - a.left)), bb = Math.max(0, a.height - (r.bottom - a.top));
+    const ox = (r.left + r.width / 2) - a.left, oy = (r.top + r.height / 2) - a.top;
+    kf = [{ clipPath: `inset(${t}px ${rr}px ${bb}px ${l}px round 12px)`, transform: `scale(${Math.max(0.5, Math.min(0.95, r.width / W)).toFixed(3)})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.6 },
+      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 0px)`, transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1 }];
+  } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
-  try { $app.animate(kf, { duration: back ? 260 : 220, easing: 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+  try { $app.animate(kf, { duration: dur, easing: 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
 }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
@@ -624,7 +642,7 @@ function trackNav(v) {
 function goBack(fallback) {
   const prev = navHist.pop();
   if (!prev) return fallback ? fallback() : go({ name: 'home' });
-  prev._back = true;
+  prev._back = true; prev._swiped = swiping;
   go(prev);
 }
 // interface language: settings.uiLang 'en' | 'fr' | 'it' | 'auto' (= the language being learnt)
@@ -749,7 +767,7 @@ function renderHome() {
     timeCharts(),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
-      h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'primary', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
+      h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
     books.length ? shelfGrid('books', innerWidth < 600 ? 150 : 180, innerWidth < 600 ? 10 : 16, books.map(([id, b]) => {
       const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
       return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), onclick: () => openBook(id) },
@@ -1173,10 +1191,10 @@ function renderBook(id) {
         h('h1', {}, b.title))));
   const list = h('div', {});
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
-    h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
     b.kind === 'poems' ? poemModeSeg(id, b) : null,
     studyBySeg(id, b),
-    moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
+    h('span', { class: 'bkgap' }),
+    moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read')), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -2880,7 +2898,7 @@ async function matchChapters(id) {
 function refRow(id) {
   const b = S.books.get(id);
   const fi = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: () => { const f = fi.files[0]; fi.value = ''; if (f) importRefBook(id, f); } });
-  if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { onclick: () => fi.click() }, '+ Add EPUB')));
+  if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { class: 'small imp', onclick: () => fi.click() }, '+ Add EPUB')));
   return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference', h('span', { class: 'mute small', style: 'margin-left:10px' }, b.ref.title)),
     h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => matchChapters(id) }, 'Match chapters'), h('button', { onclick: () => fi.click() }, 'Replace'),
       h('button', { onclick: async () => { if ((await askRefNotes(id)) == null) return; delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
@@ -2895,13 +2913,22 @@ document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.prev
 // handwriting only where a Pencil can be: a touch screen of tablet size (not a phone, not a computer)
 const isPhone = () => Math.min(innerWidth, innerHeight) < 600;
 const PEN_DEV = () => TOUCH_DEV && !isPhone();
+let swiping = false;
 // touch screens: swipe right from the left edge = Back, the page follows the finger (the reader keeps its own page swipes)
 (() => {
-  let sx = null, sy = 0, t0 = 0, dx = 0, drag = false;
-  const reset = () => { $app.style.transform = ''; $app.style.boxShadow = ''; $app.style.transition = ''; };
+  let sx = null, sy = 0, t0 = 0, dx = 0, drag = false, under = null;
+  const reset = () => { $app.style.transform = ''; $app.style.boxShadow = ''; $app.style.transition = ''; $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; under?.remove(); under = null; };
+  // the page you are going back to sits underneath and slides in with the finger
+  const showUnder = () => {
+    const prev = navHist[navHist.length - 1], sn = prev?._snap; if (!sn) return;
+    under = h('div', { class: 'swipeunder', 'aria-hidden': 'true' });
+    const inner = sn.node.cloneNode(true); inner.removeAttribute('id'); inner.style.transform = `translateY(${-sn.y}px)`;
+    under.append(inner); document.body.append(under);
+    $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)';
+  };
   addEventListener('touchstart', (e) => {
     const t = e.touches[0];
-    sx = e.touches.length === 1 && t.clientX < 28 && S.view?.name !== 'read' && !document.querySelector('.modal') ? t.clientX : null;
+    sx = e.touches.length === 1 && t.clientX < 28 && S.view?.name !== 'read' && S.view?.name !== 'home' && !document.querySelector('.modal') && (LK.el?.isConnected || document.querySelector('.top > button.backbtn')) ? t.clientX : null;
     sy = t?.clientY; t0 = Date.now(); dx = 0; drag = false;
   }, { passive: true });
   addEventListener('touchmove', (e) => {
@@ -2909,8 +2936,11 @@ const PEN_DEV = () => TOUCH_DEV && !isPhone();
     const t = e.touches[0]; dx = Math.max(0, t.clientX - sx);
     if (!drag && Math.abs(t.clientY - sy) > 30 && dx < 20) { sx = null; return; }
     if (LK.el?.isConnected) return;
-    if (!drag && dx > 8) drag = true;
-    if (drag) { $app.style.transition = 'none'; $app.style.transform = `translateX(${dx}px)`; $app.style.boxShadow = '-12px 0 30px rgba(0,0,0,.12)'; }
+    if (!drag && dx > 8) { drag = true; showUnder(); }
+    if (drag) {
+      $app.style.transition = 'none'; $app.style.transform = `translateX(${dx}px)`; $app.style.boxShadow = '-12px 0 30px rgba(0,0,0,.12)';
+      if (under) { under.style.transition = 'none'; under.style.transform = `translateX(${(-0.28 * (innerWidth - dx)).toFixed(1)}px)`; under.style.opacity = String(0.55 + 0.45 * dx / innerWidth); }
+    }
   }, { passive: true });
   const end = () => {
     if (sx == null) return; sx = null;
@@ -2920,8 +2950,13 @@ const PEN_DEV = () => TOUCH_DEV && !isPhone();
     const back = document.querySelector('.top > button.backbtn');
     if ((dx > innerWidth * 0.33 || fast) && back) {
       $app.style.transition = 'transform .18s ease-out'; $app.style.transform = `translateX(${innerWidth}px)`;
-      setTimeout(() => { reset(); back.click(); }, 170);
-    } else { $app.style.transition = 'transform .2s ease-out'; $app.style.transform = 'translateX(0)'; setTimeout(reset, 220); }
+      if (under) { under.style.transition = 'transform .18s ease-out, opacity .18s'; under.style.transform = 'none'; under.style.opacity = '1'; }
+      setTimeout(() => { swiping = true; back.click(); swiping = false; reset(); }, 175);
+    } else {
+      $app.style.transition = 'transform .2s ease-out'; $app.style.transform = 'translateX(0)';
+      if (under) { under.style.transition = 'transform .2s ease-out'; under.style.transform = `translateX(${-0.28 * innerWidth}px)`; }
+      setTimeout(reset, 220);
+    }
   };
   addEventListener('touchend', end, { passive: true });
   addEventListener('touchcancel', end, { passive: true });
@@ -4062,7 +4097,7 @@ function poemShelf() {
   return h('section', { class: 'florilege' },
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:36px' },
       h('h2', {}, 'Florilège'),
-      h('span', { class: 'shelfbtns' }, shelfToggle('poems'), h('button', { onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import')), fi),
+      h('span', { class: 'shelfbtns' }, shelfToggle('poems'), h('button', { class: 'small imp', onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import')), fi),
     list.length ? shelfGrid('poems', 130, 18, list.map(([id, b]) => h('button', { class: 'pcard', onclick: () => openBook(id) },
       b.cover ? h('span', { class: 'pcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : h('span', { class: 'pcov blank' }, h('i', {}, (b.title || '?')[0])),
       h('span', { class: 'pt' }, b.title), b.author ? h('span', { class: 'small mute' }, b.author) : null)))
@@ -4080,9 +4115,9 @@ function renderPoemBook(id) {
       h('button', { class: 'pcov big' + (b.cover ? '' : ' blank'), 'aria-label': 'Cover', onclick: () => pickCover(id) }, b.cover ? h('img', { src: '_blob/' + b.cover, alt: '' }) : h('i', {}, (b.title || '?')[0])),
       h('div', {}, b.author ? h('p', { class: 'small mute', style: 'margin:0' }, b.author) : null, h('h1', {}, b.title))),
     h('div', { class: 'booktools' },
-      h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue' : 'Open'),
       poemModeSeg(id, b),
-      moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']])),
+      h('span', { class: 'bkgap' }),
+      moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read')),
     bookmarksRow(id), bookNotesRow(id),
     h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => {
       S.secOpen = S.secOpen || new Map();

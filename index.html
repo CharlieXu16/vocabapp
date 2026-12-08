@@ -731,6 +731,22 @@ body{touch-action:pan-y}
 .booktools>:last-child{margin-left:auto}
 .booktools>button.icon{padding:0 10px;font-size:20px}
 .reader .rfoot{height:calc(44px + env(safe-area-inset-bottom));padding-bottom:max(4px,env(safe-area-inset-bottom))}
+/* v56 */
+.swipeunder{position:fixed;inset:0;z-index:1;overflow:hidden;background:var(--bg);pointer-events:none;will-change:transform}
+.booktools{align-items:center;gap:8px}
+.booktools>.seg{height:32px;min-height:32px}
+.booktools>.seg button{font:600 12px var(--bd);padding:0 12px}
+.booktools .bkgap{flex:1}
+.booktools>:last-child{margin-left:0}
+.booktools>button.bkopen{margin-left:auto;height:48px;min-height:48px;font:700 15px var(--hd);letter-spacing:.01em;padding:0 26px;border-radius:10px}
+button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);border:1px solid var(--edge);background:var(--bg);color:var(--ink);border-radius:8px;white-space:nowrap}
+.shelfbtns{align-items:center}
+.wrap>div>h2,.florilege>div>h2{margin:0}
+.refrow{align-items:center}
+.nrhead{align-items:center}
+.notesrow{padding:4px 18px}
+.notesrow>:last-child:not(.nrhead){margin-bottom:12px}
+@media (max-width:600px){.booktools>button.bkopen{height:44px;min-height:44px;font-size:14px;padding:0 18px}}
 </style>
 
 </head>
