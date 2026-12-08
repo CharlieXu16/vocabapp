@@ -607,7 +607,7 @@ function keepScroll(view, y) {
 // a still picture (DOM copy) of the page being left, shown underneath while swiping back to it
 function snapPage(v) {
   if (!v || v.name === 'read') { if (v) v._snap = null; return; }
-  try { v._snap = { node: $app.cloneNode(true), y: window.scrollY || 0 }; } catch (e) { v._snap = null; }
+  try { const node = document.createElement('div'); node.className = $app.className; node.append(...$app.childNodes); v._snap = { node, y: window.scrollY || 0 }; } catch (e) { v._snap = null; }
   const withSnap = navHist.filter((x) => x._snap); if (withSnap.length > 8) withSnap[0]._snap = null;
 }
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
@@ -621,22 +621,20 @@ function pageAnim(from, view, old, wasBack) {
   const r = !back && Date.now() - lastTap.t < 700 ? lastTap.r : null;
   let kf, dur = back ? 260 : 300;
   if (view.name === 'read') { kf = [{ opacity: 0 }, { opacity: 1 }]; dur = 220; }
-  else if (back) kf = [{ transform: 'translateX(-28%)', opacity: 0.5 }, { transform: 'none', opacity: 1 }];
+  // Back: the previous page slides in and settles with a small spring
+  else if (back) { kf = [{ transform: 'translateX(-26%)', opacity: 0.55, offset: 0 }, { transform: 'translateX(1.6%)', opacity: 1, offset: 0.68 }, { transform: 'translateX(-0.4%)', opacity: 1, offset: 0.86 }, { transform: 'none', opacity: 1, offset: 1 }]; dur = 380; }
   else if (r) {
-    // grow out of the card or button that was tapped (like opening an album)
-    const a = $app.getBoundingClientRect(), H = Math.min(a.height, innerHeight), W = a.width;
-    const t = Math.max(0, r.top - a.top), l = Math.max(0, r.left - a.left), rr = Math.max(0, W - (r.right - a.left)), bb = Math.max(0, a.height - (r.bottom - a.top));
+    // grow out of the card or button that was tapped (transform + opacity only, so the GPU does it)
+    const a = $app.getBoundingClientRect(), W = a.width;
     const ox = (r.left + r.width / 2) - a.left, oy = (r.top + r.height / 2) - a.top;
-    const s0 = Math.max(0.5, Math.min(0.95, r.width / W)).toFixed(3);
-    kf = [{ clipPath: `inset(${t}px ${rr}px ${bb}px ${l}px round 12px)`, transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.6, offset: 0 },
-      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 6px)`, transform: 'scale(1.012)', transformOrigin: `${ox}px ${oy}px`, opacity: 1, offset: 0.72 },
-      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 0px)`, transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1, offset: 1 }];
-    dur = 420;
+    const s0 = Math.max(0.35, Math.min(0.9, r.width / W)).toFixed(3);
+    kf = [{ transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0 }, { transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1 }];
+    dur = 300;
     // the page you came from stays visible underneath while the new one grows out of it
     const sn = old?._snap;
     if (sn) {
       const under = h('div', { class: 'swipeunder', 'aria-hidden': 'true' });
-      const inner = sn.node.cloneNode(true); inner.removeAttribute('id'); inner.style.transform = `translateY(${-sn.y}px)`;
+      const inner = sn.node; inner.style.transform = `translateY(${-sn.y}px)`;
       under.append(inner); document.body.append(under);
       $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)';
       setTimeout(() => { under.remove(); $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; }, dur + 30);
@@ -644,7 +642,7 @@ function pageAnim(from, view, old, wasBack) {
     }
   } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
-  try { $app.animate(kf, { duration: dur, easing: r && !back ? 'cubic-bezier(.22,.9,.3,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+  try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
 }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
@@ -777,7 +775,7 @@ function renderHome() {
   const week = (() => { let s = 0; const d = new Date(); for (let i = 0; i < 7; i++) { const x = new Date(d - i * 86400000); const k = `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`; s += S.profile.days[k] || 0; } return s; })();
   const fileIn = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importEpub(f); } });
   const all = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG);
-  const books = all.filter(([, b]) => b.kind !== 'poems').sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+  const books = shelfSort(all.filter(([, b]) => b.kind !== 'poems'));
   const ens = enabledLangs();
   const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
   $app.append(topBar('', null, h('span', { class: 'topx' }, lsw)), h('div', { class: 'wrap' },
@@ -809,6 +807,13 @@ function shelfToggle(key) {
   const open = !!S.shelfOpen?.[key];
   return h('button', { class: 'shelftog', 'data-shelf': key, hidden: true, onclick: () => { S.shelfOpen = { ...(S.shelfOpen || {}), [key]: !open }; render(); } }, open ? 'Less' : 'All');
 }
+// shelf order: settings.shelfOrder 'recent' (last opened) | 'added' (import order) | 'title' (A–Z)
+function shelfSort(list) {
+  const o = settings().shelfOrder || 'recent';
+  if (o === 'title') return list.sort((a, b) => (a[1].title || '').localeCompare(b[1].title || '', undefined, { sensitivity: 'base', numeric: true }));
+  if (o === 'added') return list.sort((a, b) => (a[1].added || 0) - (b[1].added || 0));
+  return list.sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+}
 function shelfGrid(key, minW, gap, cards) {
   const g = h('div', { class: key + ' shelf' }, cards);
   S.shelfX = S.shelfX || {};
@@ -818,11 +823,13 @@ function shelfGrid(key, minW, gap, cards) {
     if (!g.isConnected) { if (g.dataset.on) window.removeEventListener('resize', fit); return; }
     g.dataset.on = 1;
     const W = g.getBoundingClientRect().width, cols = Math.max(1, Math.floor((W + gap) / (minW + gap)));
-    const many = cards.length > cols * 2, open = !!S.shelfOpen?.[key];
+    // folded: two rows showing cols + a half cover, so the next one peeks in; open: one more cover per row
+    const many = cards.length > (cols + 1) * 2, open = !!S.shelfOpen?.[key];
     const tog = document.querySelector(`.shelftog[data-shelf="${key}"]`);
     if (tog) { tog.hidden = !many; tog.textContent = open ? 'Less' : `All · ${cards.length}`; }
     g.classList.toggle('rows2', many && !open);
-    g.style.gridAutoColumns = many && !open ? `${(W - gap * (cols - 1)) / cols - (cols > 1 ? 0 : 24)}px` : '';
+    g.style.gridAutoColumns = many && !open ? `${((W - gap * cols) / (cols + 0.5)).toFixed(2)}px` : '';
+    g.style.gridTemplateColumns = many && !open ? '' : `repeat(${cols + 1},minmax(0,1fr))`;
   };
   requestAnimationFrame(fit);
   window.addEventListener('resize', fit, { passive: true });
@@ -1836,6 +1843,7 @@ function renderSettings() {
   const PANES = {
     general: () => [
       sec('Languages', ...langRows,
+        row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })()),
         row('Interface language', (() => { const s2 = h('select', { onchange: () => { saveSettings({ uiLang: s2.value }); applyUiLang(); } }, [['en', 'English'], ['fr', 'Français'], ['it', 'Italiano'], ['auto', 'Learning language']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.uiLang || 'en') === val) o.selected = true; return o; })); return s2; })())),
       sec('Appearance',
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
@@ -2947,7 +2955,7 @@ let swiping = false;
   const showUnder = () => {
     const prev = navHist[navHist.length - 1], sn = prev?._snap; if (!sn) return;
     under = h('div', { class: 'swipeunder', 'aria-hidden': 'true' });
-    const inner = sn.node.cloneNode(true); inner.removeAttribute('id'); inner.style.transform = `translateY(${-sn.y}px)`;
+    const inner = sn.node; inner.style.transform = `translateY(${-sn.y}px)`;
     under.append(inner); document.body.append(under);
     $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)';
   };
@@ -4118,7 +4126,7 @@ async function migratePoems() {
 }
 function poemShelf() {
   const fi = h('input', { type: 'file', multiple: true, accept: '.epub,.txt,.md,text/plain,application/epub+zip', style: 'display:none', onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; importPoems(fs); } });
-  const list = [...S.books.entries()].filter(([, b]) => b.kind === 'poems' && (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+  const list = shelfSort([...S.books.entries()].filter(([, b]) => b.kind === 'poems' && (b.lang || 'fr') === LANG));
   return h('section', { class: 'florilege' },
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:36px' },
       h('h2', {}, 'Florilège'),

@@ -759,6 +759,24 @@ button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);bo
 .ctog{cursor:pointer}
 .wrap>div:has(>h2):has(button.imp){margin:30px 0 14px}
 .florilege>div:first-child{margin-top:40px!important;margin-bottom:14px}
+/* v59 book toolbar: one even row (segments left, ⋯ + main button right), all 40px; phone = two full-width rows */
+.booktools{display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.booktools .bkleft{display:flex;flex-direction:row;align-items:center;gap:10px;min-width:0}
+.booktools .bkright{display:flex;flex-direction:row;align-items:center;gap:10px;margin-left:auto}
+.booktools .seg{display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;height:40px;min-height:40px;min-width:0;flex:none;box-sizing:border-box;border-radius:10px}
+.booktools .seg button{flex:none;height:100%;min-height:0;padding:0 16px;font:600 13px var(--bd);white-space:nowrap}
+.booktools .bkright>button:not(.bkopen){width:40px;height:40px;min-height:40px;padding:0;border:1px solid var(--edge);border-radius:10px;background:var(--bg);display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box}
+.booktools .bkright>button.bkopen{height:40px;min-height:40px;min-width:168px;padding:0 28px;font:700 15px var(--hd);border-radius:10px;margin:0;box-sizing:border-box}
+@media (max-width:600px){
+  .booktools{flex-direction:column;align-items:stretch;gap:10px}
+  .booktools .bkleft{width:100%}
+  .booktools .bkleft>.seg{flex:1 1 0}
+  .booktools .seg button{padding:0 8px;font-size:12.5px}
+  .booktools .bkright{width:100%;margin-left:0}
+  .booktools .bkright>button.bkopen{flex:1;min-width:0;height:44px;min-height:44px}
+  .booktools .bkright>button:not(.bkopen){width:44px;height:44px;min-height:44px}
+  .booktools .bkleft:empty{display:none}
+}
 </style>
 
 </head>
