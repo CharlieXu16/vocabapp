@@ -2086,6 +2086,7 @@ function renderReview() {
   $app.append(rtb);
   const wrap = h('div', { class: 'wrap rv' });
   $app.append(wrap);
+  { const fit = () => { if (!wrap.isConnected) return removeEventListener('resize', fit); let y = 0; for (let el = wrap; el; el = el.offsetParent) y += el.offsetTop; wrap.style.minHeight = (innerHeight - y) + 'px'; }; requestAnimationFrame(fit); addEventListener('resize', fit); }
   if (v.i >= total) {
     stopTick(); flushTime();
     wrap.append(h('div', { class: 'center' }, h('div', { style: 'font:700 40px/1 var(--hd);letter-spacing:-.02em' }, 'Done'), h('p', { class: 'mute' }, `${v.done} reviewed`),

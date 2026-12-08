@@ -711,7 +711,7 @@ button.small,.cact button{font-size:13px;padding:0 12px;min-height:34px}
 .selpop button{padding:9px 11px;font-size:12px}
 }
 /* v51: no sideways rubber-band of the whole app; only real scrollers move sideways */
-html,body{overscroll-behavior:none;overflow-x:hidden}
+html,body{overscroll-behavior:none;overflow-x:clip}
 html{touch-action:manipulation}
 body{touch-action:pan-y}
 .top.rtop.autohide:not(.show){box-shadow:none!important}
@@ -862,6 +862,10 @@ button.fav.on svg path{fill:currentColor}
 @media (max-width:600px){.favcard{grid-template-columns:1fr;gap:10px;padding:16px 44px 16px 16px}.favw{font-size:24px}}
 /* shelf: a soft fade at the right edge while more covers are off-screen */
 .shelf.rows2:not(.atend){-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 36px),transparent)}
+/* v67 review: answer buttons always docked at the screen bottom, top bar always on top */
+.wrap.rv{display:flex;flex-direction:column;min-height:calc(100vh - 58px);min-height:calc(100dvh - 58px);padding-bottom:0;box-sizing:border-box}
+.wrap.rv>.actions.dock{margin-top:auto;position:sticky;bottom:0}
+.wrap.rv>.actions.dock::before{content:'';display:block;position:absolute;left:0;right:0;top:-20px;height:20px;pointer-events:none}
 </style>
 
 </head>
