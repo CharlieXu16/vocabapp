@@ -599,7 +599,7 @@ function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk &
   const from = S.view.name, old = S.view; old._y = window.scrollY || 0; const back = !!view._back;
   // going back to a page that opened by zooming out of a card: the page you leave shrinks back into that card
   let shrink = null;
-  if (back && old._zoom && from !== 'read') { shrink = h('div', { class: 'zoomback', 'aria-hidden': 'true' }); const inner = h('div', { class: $app.className }); inner.append(...$app.childNodes); inner.style.transform = `translateY(${-old._y}px)`; shrink.append(inner); }
+  if (back && old._zoom && from !== 'read') { const cv = $app.querySelector(COVER_SEL); old._covFrom = cv ? coverShot(cv) : null; shrink = h('div', { class: 'zoomback', 'aria-hidden': 'true' }); const inner = h('div', { class: $app.className }); inner.append(...$app.childNodes); inner.style.transform = `translateY(${-old._y}px)`; shrink.append(inner); }
   if (!back) snapPage(S.view);
   const sn = back ? view._snap : null;
   // the page you return to comes back exactly as you left it (same nodes) unless its data changed meanwhile
@@ -634,10 +634,10 @@ function snapPage(v) {
 }
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
 const lastTap = { t: 0, r: null };
-addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }, true);
+addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; const cv = el.querySelector?.(':scope > .pcov, :scope > .bcov'); lastTap.r.cov = cv ? { ...coverShot(cv), el: cv } : null; }, true);
 function pageAnim(from, view, old, wasBack, shrink) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  if (shrink) { shrinkBack(shrink, old._zoom, view._swiped ? old._drag : null); view._swiped = false; old._drag = null; return; }
+  if (shrink) { shrinkBack(shrink, old._zoom, view._swiped ? old._drag : null, old._covFrom); view._swiped = false; old._drag = null; old._covFrom = null; return; }
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
   const back = wasBack ?? !!view._back;
   if (view._swiped) { view._swiped = false; return; } // the swipe already moved it into place
@@ -651,6 +651,16 @@ function pageAnim(from, view, old, wasBack, shrink) {
     // grow out of the card or button that was tapped (transform + opacity only, so the GPU does it)
     kf = cardFrames(r);
     dur = 400;
+    const dst = r.cov && $app.querySelector(COVER_SEL);
+    if (dst) {
+      const to = coverShot(dst);
+      // the page grows out of the cover and fades in at its edges while the cover itself flies to its new place
+      kf = cardFrames(r.cov); kf[0].opacity = 0; kf.splice(1, 0, { ...kf[1], opacity: 1, offset: 0.55 }); kf[1].transform = undefined; kf[1].clipPath = undefined; delete kf[1].transform; delete kf[1].clipPath;
+      kf[2].opacity = 1;
+      flyCover(r.cov, to, dur, dst);
+      // the shelf cover lifts off (it is the one flying); it is back in place when you return
+      if (r.cov.el) { const el = r.cov.el; el.style.visibility = 'hidden'; setTimeout(() => { el.style.visibility = ''; }, dur + 20); }
+    }
     // while it grows, the new page is one screen-sized card (small layer for the GPU, rounded corners, full height even if the page is short)
     $app.classList.add('opening');
     setTimeout(() => $app.classList.remove('opening'), dur + 20);
@@ -666,6 +676,21 @@ function pageAnim(from, view, old, wasBack, shrink) {
   // layouts that measured the page mid-animation measure again once it has settled
   try { $app.animate(kf, { duration: dur, easing: back ? 'cubic-bezier(.25,.8,.35,1)' : r ? 'cubic-bezier(.32,.72,0,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => { if (view.name === 'read') dispatchEvent(new Event('resize')); }; } catch (e) { /* ignore */ }
 }
+// covers fly between the shelf and the book page; the rest of the page opens out of (and folds back under) the cover
+const COVER_SEL = '.pbhead > .pcov, .bkhead > .bkcov';
+function coverShot(el) { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, width: b.width, height: b.height, node: el.cloneNode(true) }; }
+function flyCover(from, to, dur, hide) {
+  if (!from?.node || !to || to.width < 4 || from.width < 4) return;
+  const n = from.node.cloneNode(true);
+  n.classList.add('flycov'); n.removeAttribute('onclick');
+  Object.assign(n.style, { left: to.left + 'px', top: to.top + 'px', width: to.width + 'px', height: to.height + 'px' });
+  document.body.append(n);
+  if (hide) hide.style.visibility = 'hidden';
+  const t0 = `translate(${(from.left - to.left).toFixed(1)}px,${(from.top - to.top).toFixed(1)}px) scale(${(from.width / to.width).toFixed(4)},${(from.height / to.height).toFixed(4)})`;
+  const end = () => { n.remove(); if (hide) hide.style.visibility = ''; };
+  try { n.animate([{ transform: t0 }, { transform: 'none' }], { duration: dur, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }).onfinish = end; } catch (e) { end(); }
+  setTimeout(end, dur + 300);
+}
 // one screen-sized card moving between the tapped card's exact box and the full screen: scale + clip only, no fading
 function cardFrames(r, from) {
   const W = innerWidth, H = innerHeight, s = Math.max(0.05, r.width / W);
@@ -674,13 +699,23 @@ function cardFrames(r, from) {
   return [from || small, full];
 }
 // the page being left shrinks back into the card it grew out of; the page underneath is already in place
-function shrinkBack(layer, r, drag) {
+function shrinkBack(layer, r, drag, cov) {
   document.body.append(layer);
   const W = innerWidth, H = innerHeight;
-  const [small, full] = cardFrames(r);
+  const two = !!(cov && r.cov);
+  const [small, full] = cardFrames(two ? r.cov : r);
   // after a swipe the card starts from where the finger left it
   const start = drag ? { transformOrigin: '0 0', transform: `translate(${(drag.x + W / 2 * (1 - drag.s)).toFixed(1)}px,${(H / 2 * (1 - drag.s)).toFixed(1)}px) scale(${drag.s})`, clipPath: 'inset(0px 0px 0px 0px round 18px)' } : full;
-  try { layer.animate([start, small], { duration: 400, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }).onfinish = () => layer.remove(); } catch (e) { layer.remove(); }
+  let kf = [start, small];
+  if (two) {
+    // the page folds back under the cover (fading at the end) while the cover flies home
+    kf = [{ ...start, opacity: 1 }, { opacity: 1, offset: 0.45 }, { ...small, opacity: 0 }];
+    let from = cov;
+    if (drag) { const ox = drag.x + W / 2 * (1 - drag.s), oy = H / 2 * (1 - drag.s); from = { ...cov, left: ox + cov.left * drag.s, top: oy + cov.top * drag.s, width: cov.width * drag.s, height: cov.height * drag.s }; }
+    layer.querySelectorAll(COVER_SEL).forEach((x) => { x.style.visibility = 'hidden'; });
+    flyCover(from, r.cov, 400, r.cov.el?.isConnected ? r.cov.el : null);
+  }
+  try { layer.animate(kf, { duration: 400, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }).onfinish = () => layer.remove(); } catch (e) { layer.remove(); }
   setTimeout(() => layer.remove(), 700);
 }
 let softTimer;
