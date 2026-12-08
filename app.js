@@ -2878,6 +2878,9 @@ function refRow(id) {
 // book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back
 let flipCleanup = null;
 // computers slide; touch devices can turn pages like paper
+// no pinch / double-tap zoom of the whole app (iOS ignores the viewport tag in some cases)
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', (e) => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
 // handwriting only where a Pencil can be: a touch screen of tablet size (not a phone, not a computer)
 const isPhone = () => Math.min(innerWidth, innerHeight) < 600;
 const PEN_DEV = () => TOUCH_DEV && !isPhone();
