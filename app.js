@@ -1,5 +1,6 @@
 // VocabApp — read original books, learn their words by level.
 import { parseEpub, analyseBook, GROUPS, encId, shardOf, sentencesOf, wordsOf, lookup } from './core.js';
+import { setUiLang } from './i18n.js';
 
 const $app = document.getElementById('app');
 let LANG = 'fr';
@@ -615,7 +616,10 @@ function goBack(fallback) {
   prev._back = true;
   go(prev);
 }
+// interface language: settings.uiLang 'en' | 'fr' | 'it' | 'auto' (= the language being learnt)
+function applyUiLang() { const u = settings().uiLang || 'en'; setUiLang(u === 'auto' ? LANG : u); }
 function render() {
+  try { applyUiLang(); } catch (e) { console.warn('ui lang', e); }
   const v = S.view;
   trackNav(v);
   if (v.name !== 'read') document.documentElement.classList.remove('csread');
@@ -718,8 +722,8 @@ function renderHome() {
     timeCharts(),
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
-      h('button', { class: 'primary', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB'), fileIn),
-    books.length ? h('div', { class: 'books' }, books.map(([id, b]) => {
+      h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'primary', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
+    books.length ? shelfGrid('books', 180, 16, books.map(([id, b]) => {
       const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
       return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), onclick: () => openBook(id) },
         b.cover ? h('span', { class: 'bcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : null,
@@ -731,6 +735,27 @@ function renderHome() {
     poemShelf()));
 }
 
+// ---------- home shelves: two rows, swipe sideways for more, or open the whole shelf ----------
+function shelfToggle(key) {
+  const open = !!S.shelfOpen?.[key];
+  return h('button', { class: 'shelftog', 'data-shelf': key, hidden: true, onclick: () => { S.shelfOpen = { ...(S.shelfOpen || {}), [key]: !open }; render(); } }, open ? 'Less' : 'All');
+}
+function shelfGrid(key, minW, gap, cards) {
+  const g = h('div', { class: key + ' shelf' }, cards);
+  const fit = () => {
+    if (!g.isConnected) { if (g.dataset.on) window.removeEventListener('resize', fit); return; }
+    g.dataset.on = 1;
+    const W = g.getBoundingClientRect().width, cols = Math.max(1, Math.floor((W + gap) / (minW + gap)));
+    const many = cards.length > cols * 2, open = !!S.shelfOpen?.[key];
+    const tog = document.querySelector(`.shelftog[data-shelf="${key}"]`);
+    if (tog) { tog.hidden = !many; tog.textContent = open ? 'Less' : `All · ${cards.length}`; }
+    g.classList.toggle('rows2', many && !open);
+    g.style.gridAutoColumns = many && !open ? `${(W - gap * (cols - 1)) / cols - (cols > 1 ? 0 : 24)}px` : '';
+  };
+  requestAnimationFrame(fit);
+  window.addEventListener('resize', fit, { passive: true });
+  return g;
+}
 // ---------- covers ----------
 async function shrinkImage(blob, maxH = 600) {
   const url = URL.createObjectURL(blob);
@@ -856,6 +881,60 @@ async function editChapters(bookId) {
     queueWrite(bookId, { chapters, counts, ...(pos ? { pos } : {}) });
     m.remove(); toast(`${chapters.length} chapters`); render();
   } catch (e) { st.className = 'err'; st.textContent = 'Failed: ' + (e.message || e); m.append(h('button', { onclick: () => m.remove() }, 'Close')); }
+}
+
+// ---------- chapters: rename / delete ----------
+function manageChapters(bookId) {
+  const b = S.books.get(bookId); if (!b) return;
+  const list = h('div', { class: 'chmgr' });
+  const draw = () => {
+    list.replaceChildren(...(b.chapters || []).map((c, i) => {
+      const inp = h('input', { class: 'search', value: c.t || '', placeholder: `${i + 1}` });
+      inp.addEventListener('change', () => { const t = inp.value.trim().slice(0, 200); if (t === (c.t || '')) return; c.t = t; queueWrite(bookId, { chapters: b.chapters }); toast('Renamed'); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
+      const del = h('button', { class: 'icon', 'aria-label': 'Delete chapter', title: 'Delete chapter', onclick: () => {
+        if ((b.chapters || []).length <= 1) return toast('A book needs one chapter');
+        const cm = modal([h('h2', {}, 'Delete chapter?'), h('p', { class: 'serifq' }, c.t || `${i + 1}`),
+          h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
+            h('button', { onclick: () => cm.remove() }, 'Cancel'),
+            h('button', { class: 'primary danger', onclick: () => { cm.remove(); deleteChapter(bookId, i); draw(); } }, 'Delete'))]);
+      } }, '×');
+      return h('div', { class: 'chmrow' }, h('span', { class: 'small mute chmn' }, String(i + 1)), inp, del);
+    }));
+  };
+  draw();
+  const m = modal([h('h2', {}, 'Chapters'), list, h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { class: 'primary', onclick: () => { document.activeElement?.blur?.(); m.remove(); render(); } }, 'Done'))]);
+  m.classList.add('chmgrm');
+}
+function deleteChapter(bookId, k) {
+  const b = S.books.get(bookId); if (!b) return;
+  const sh = (ch) => (ch > k ? ch - 1 : ch);
+  b.chapters.splice(k, 1);
+  // notes on the original text (reference-book notes keep their own chapter numbers)
+  saveNotes(bookId, notesOf(bookId).filter((n) => n.ref || n.ch !== k).map((n) => (n.ref ? n : { ...n, ch: sh(n.ch) })));
+  // post-its, typed poem notes, bookmarks, position, reference mapping
+  const pi = postitsOf(bookId);
+  if (pi.length) { const items = pi.filter((x) => x.ch !== k).map((x) => ({ ...x, ch: sh(x.ch) })); S.postits.set(bookId, items); queueWrite('postits-' + bookId, { items }, true); }
+  const pn = S.pnotes?.get(bookId);
+  if (pn) { const t = {}; for (const [key, val] of Object.entries(pn)) { const [c, sp] = key.split(':').map(Number); if (c !== k && val) t[`${sh(c)}:${sp}`] = val; } S.pnotes.set(bookId, t); queueWrite('pnote-' + bookId, { t }, true); }
+  const patch = { chapters: b.chapters, counts: null };
+  if (b.marks) { b.marks = b.marks.filter((x) => x.ch !== k).map((x) => ({ ...x, ch: sh(x.ch) })); patch.marks = b.marks; }
+  if (b.pos) { b.pos = b.pos.ch === k ? { ch: Math.min(k, b.chapters.length - 1), sp: 0 } : { ...b.pos, ch: sh(b.pos.ch) }; patch.pos = b.pos; }
+  if (b.refMap) { const r = {}; for (const [c, v] of Object.entries(b.refMap)) { if (+c !== k && v != null) r[sh(+c)] = v; } const n = Math.max(b.chapters.length + 1, ...Object.keys(b.refMap).map(Number).map((x) => x + 1)); const full = {}; for (let i = 0; i < n; i++) full[i] = r[i] ?? null; b.refMap = r; patch.refMap = full; }
+  // handwriting on the original text and on poem note pages moves down with its chapter
+  for (const pre of [`${bookId}-`, `${bookId}-pn-`]) {
+    const n = b.chapters.length + 1;
+    for (let i = k; i < n; i++) {
+      const from = pre + (i + 1), to = pre + i;
+      const st = i + 1 < n ? S.ink.get(from) || [] : [];
+      if (!st.length && !(S.ink.get(to) || []).length) continue;
+      S.ink.set(to, st); if (S.inkMeta?.has(from)) S.inkMeta.set(to, S.inkMeta.get(from)); else S.inkMeta?.delete(to);
+      queueWrite('ink-' + to, st.length ? inkDoc(to) : { s: [] }, true);
+    }
+  }
+  b.counts = null; countsCache.clear();
+  queueWrite(bookId, patch);
+  toast('Chapter deleted');
 }
 
 // ---------- import ----------
@@ -995,7 +1074,7 @@ function renderBook(id) {
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     b.kind === 'poems' ? poemModeSeg(id, b) : null,
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
+    moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -1586,7 +1665,8 @@ function renderSettings() {
   const tab = TABS.some(([k]) => k === v.tab) ? v.tab : 'general';
   const PANES = {
     general: () => [
-      sec('Languages', ...langRows),
+      sec('Languages', ...langRows,
+        row('Interface language', (() => { const s2 = h('select', { onchange: () => { saveSettings({ uiLang: s2.value }); applyUiLang(); } }, [['en', 'English'], ['fr', 'Français'], ['it', 'Italiano'], ['auto', 'Learning language']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.uiLang || 'en') === val) o.selected = true; return o; })); return s2; })())),
       sec('Appearance',
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
       row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
@@ -1622,7 +1702,7 @@ function renderSettings() {
         row('Example sentences', snap('autoExN', 3, autoExN(), ['0', '1', '2', 'All']))),
       sec('Voices',
         S.tts ? row('AI voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); } }, ttsVoices().map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice && st.ttsVoice !== 'device' ? st.ttsVoice : '') === val) o.selected = true; return o; })); return s2; })()) : null,
-        S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'search', rows: 2, placeholder: 'Calm teacher, standard accent…', style: 'width:100%;font:13px/1.4 Raleway,sans-serif', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'AI voice style'), i); })() : null,
+        S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'ctext', rows: 3, placeholder: 'Calm teacher, standard accent…', style: 'font-size:13px', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'AI voice style'), i); })() : null,
         voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
       row('Speed', stepper('ttsRate', 0.05, 0.7, 1.5, (x) => `${Math.round((x || 0.95) * 100)}%`)),
       (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })())],
@@ -1636,11 +1716,11 @@ function renderSettings() {
         ta.value = st.mrPrompt || mrDefault();
         ta.addEventListener('change', () => { const x = ta.value.trim(); saveSettings({ mrPrompt: x && x !== mrDefault() ? x : null }); });
         return h('div', { class: 'setrow', style: 'display:block' },
-          h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('span', {}, 'Memory prompt', h('span', { class: 'mute small', style: 'margin-left:10px' }, '{word} {pos} {etym} {lang}')), h('button', { onclick: () => { saveSettings({ mrPrompt: null }); ta.value = mrDefault(); toast('Prompt reset'); } }, 'Reset')),
+          h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('span', {}, 'Memory prompt'), h('button', { onclick: () => { saveSettings({ mrPrompt: null }); ta.value = mrDefault(); toast('Prompt reset'); } }, 'Reset')),
           ta);
       })(),
       (() => {
-        const ta = h('textarea', { class: 'search', rows: 9, style: 'width:100%;font:13px/1.5 Raleway,sans-serif;margin-top:6px' });
+        const ta = h('textarea', { class: 'ctext', rows: 9, style: 'font-size:13px' });
         ta.value = trPrompt();
         const save = () => { const x = ta.value.trim(); saveSettings({ trPrompt: x && x !== TR_PROMPT ? x : null }); };
         ta.addEventListener('change', save);
@@ -2091,9 +2171,11 @@ async function renderReader() {
   // pagination
   const layout = () => {
     stage.style.height = Math.max(300, innerHeight - stage.getBoundingClientRect().top - (window.scrollY || 0)) + 'px';
-    const W = pages.clientWidth, gap = 64;
+    // integer width: columns must be exactly W wide or every page drifts a fraction of a pixel and text slides under the left edge
+    const W = Math.floor(pages.getBoundingClientRect().width), gap = 64;
     const two = W >= 760;
-    flow.style.columnWidth = two ? `${(W - gap) / 2}px` : `${W}px`;
+    flow.style.right = 'auto'; flow.style.width = W + 'px';
+    flow.style.columnWidth = 'auto'; flow.style.columnCount = two ? 2 : 1;
     flow.style.columnGap = `${gap}px`;
     flow.style.height = pages.clientHeight + 'px';
     v.step = W + gap;
@@ -2474,8 +2556,9 @@ async function mountRef(v, b, row, stage) {
   };
   const layout = () => {
     if (!pages.isConnected) return;
-    const W = pages.clientWidth, gap = 64;
-    flow.style.columnWidth = `${W}px`; flow.style.columnGap = `${gap}px`; flow.style.height = pages.clientHeight + 'px';
+    const W = Math.floor(pages.getBoundingClientRect().width), gap = 64;
+    flow.style.right = 'auto'; flow.style.width = W + 'px';
+    flow.style.columnWidth = 'auto'; flow.style.columnCount = 1; flow.style.columnGap = `${gap}px`; flow.style.height = pages.clientHeight + 'px';
     st.step = W + gap; v.refStep = st.step;
     st.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / st.step));
     st.sp = Math.max(0, Math.min(st.sp, st.nsp - 1));
@@ -2690,6 +2773,8 @@ function paperRegion(fr, flow, sp, step, x0, w, extra = '') {
   c.style.transition = 'none'; c.style.width = fr.W + 'px'; c.style.right = 'auto';
   c.style.transform = `translateX(${-sp * step}px)`;
   c.querySelectorAll('.rdcur').forEach((e) => e.classList.remove('rdcur'));
+  // poems: word spans carry no colour there, so the moving copies can be plain text (far less to lay out per turn)
+  if (flow.closest('.reader.poem')) c.querySelectorAll('p').forEach((p) => { if (!p.querySelector('.hl,.hlc')) p.textContent = p.textContent; });
   win.append(c); f.append(win);
   return f;
 }
@@ -3766,8 +3851,8 @@ function poemShelf() {
   return h('section', { class: 'florilege' },
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:36px' },
       h('h2', {}, 'Florilège'),
-      h('button', { onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import'), fi),
-    list.length ? h('div', { class: 'poems' }, list.map(([id, b]) => h('button', { class: 'pcard', onclick: () => openBook(id) },
+      h('span', { class: 'shelfbtns' }, shelfToggle('poems'), h('button', { onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import')), fi),
+    list.length ? shelfGrid('poems', 130, 18, list.map(([id, b]) => h('button', { class: 'pcard', onclick: () => openBook(id) },
       b.cover ? h('span', { class: 'pcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : h('span', { class: 'pcov blank' }, h('i', {}, (b.title || '?')[0])),
       h('span', { class: 'pt' }, b.title), b.author ? h('span', { class: 'small mute' }, b.author) : null)))
       : h('div', { class: 'empty' }, h('p', { class: 'mute' }, 'EPUB · TXT')));
@@ -3781,12 +3866,12 @@ function renderPoemBook(id) {
   const b = S.books.get(id);
   const body = h('div', { class: 'wrap pbook' },
     h('div', { class: 'pbhead' },
-      b.cover ? h('span', { class: 'pcov big' }, h('img', { src: '_blob/' + b.cover, alt: '' })) : null,
+      h('button', { class: 'pcov big' + (b.cover ? '' : ' blank'), 'aria-label': 'Cover', onclick: () => pickCover(id) }, b.cover ? h('img', { src: '_blob/' + b.cover, alt: '' }) : h('i', {}, (b.title || '?')[0])),
       h('div', {}, b.author ? h('p', { class: 'small mute', style: 'margin:0' }, b.author) : null, h('h1', {}, b.title))),
     h('div', { class: 'booktools' },
       h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue' : 'Open'),
       poemModeSeg(id, b),
-      moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']])),
+      moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']])),
     bookmarksRow(id), bookNotesRow(id),
     h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => h('li', {}, h('button', { onclick: () => openReader(id, i, 0) }, h('span', {}, c.t || `${i + 1}`), b.pos?.ch === i ? h('span', { class: 'small mute' }, '·') : null)))));
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);

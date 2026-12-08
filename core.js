@@ -117,10 +117,23 @@ export async function parseEpub(zip, DOMParserImpl, opts = {}) {
   {
     const items = Object.values(manifest);
     const metaCover = byLocal(opf, 'meta').find((m) => m.getAttribute('name') === 'cover');
-    const c = items.find((m) => /\bcover-image\b/.test(m.props))
-      || (metaCover && manifest[metaCover.getAttribute('content')])
-      || items.find((m) => /^image\//.test(m.type) && /cover/i.test(m.href));
-    if (c && /^image\//.test(c.type)) meta.coverHref = c.href;
+    const isImg = (m) => m && (/^image\//.test(m.type) || /\.(jpe?g|png|gif|webp)$/i.test(m.href));
+    const byHref = (href) => items.find((m) => m.href === href);
+    const cands = [items.find((m) => /\bcover-image\b/.test(m.props)), metaCover && (manifest[metaCover.getAttribute('content')] || byHref(resolvePath(opfPath, metaCover.getAttribute('content') || '')))];
+    // EPUB2 guide reference / a cover page: take the first image it shows
+    const guide = byLocal(opf, 'reference').find((r) => /cover/i.test(r.getAttribute('type') || ''));
+    for (const pg of [guide && byHref(resolvePath(opfPath, (guide.getAttribute('href') || '').split('#')[0])), cands[1], items.find((m) => /html/.test(m.type) && /cover/i.test(m.href))]) {
+      if (!pg || isImg(pg)) continue;
+      try {
+        const d = await xml(pg.href);
+        const im = byLocal(d, 'img')[0] || byLocal(d, 'image')[0];
+        const src = im && (im.getAttribute('src') || im.getAttribute('xlink:href') || im.getAttribute('href') || im.getAttributeNS('http://www.w3.org/1999/xlink', 'href'));
+        if (src) cands.push(byHref(resolvePath(pg.href, src)) || { href: resolvePath(pg.href, src), type: 'image/' });
+      } catch (e) { /* no cover page */ }
+    }
+    cands.push(items.find((m) => isImg(m) && /cover/i.test(m.href)));
+    const c = cands.find(isImg);
+    if (c) meta.coverHref = c.href;
   }
   const spineEl = byLocal(opf, 'spine')[0];
   const spine = byLocal(opf, 'itemref')

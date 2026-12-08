@@ -313,7 +313,7 @@ button.gsure:hover{color:var(--ink)}
 .actions.dock{position:sticky;bottom:0;z-index:4;background:var(--bg);margin-top:20px;padding:12px 0 calc(14px + env(safe-area-inset-bottom));box-shadow:0 -1px 0 var(--line),-40px 0 0 var(--bg),40px 0 0 var(--bg)}
 .exbox{display:flex;flex-direction:column;gap:12px}
 .exrow .sent{margin:0}
-.extr{margin:4px 0 0 34px;line-height:1.45}
+.extr{margin:4px 0 0;line-height:1.45}
 
 /* round 4 */
 .lookup .lkbody{display:flex;flex-direction:column;gap:14px}
@@ -616,6 +616,21 @@ button.icon.bmk.on svg path{fill:currentColor}
 .pvtext mark,.pvtext .pvhit{background:color-mix(in srgb,#E2B33C 35%,transparent);color:inherit;padding:0 2px}
 .lookup .actions.lkact1{margin:0;padding:12px 28px 18px;border-top:1px solid var(--line);display:grid}
 button.psrc{border:0;background:transparent;padding:0;min-height:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+/* v44 */
+.shelfbtns{display:flex;gap:10px;align-items:center}
+button.shelftog{border:0;background:transparent;min-height:0;padding:4px 2px;font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--mute);cursor:pointer}
+button.shelftog:hover{color:var(--ink)}
+.shelf.rows2{grid-auto-flow:column;grid-template-columns:none;grid-template-rows:repeat(2,auto);overflow-x:auto;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;scrollbar-width:none;padding-bottom:4px}
+.shelf.rows2::-webkit-scrollbar{display:none}
+.shelf.rows2>*{scroll-snap-align:start}
+.chmgr{display:flex;flex-direction:column;gap:6px;max-height:60vh;overflow:auto;margin:6px 0}
+.chmrow{display:flex;align-items:center;gap:10px}
+.chmrow input{flex:1;min-width:0}
+.chmn{width:26px;text-align:right;flex:none;font-variant-numeric:tabular-nums}
+.chmrow button.icon{font-size:20px;line-height:1;opacity:.55}
+.chmrow button.icon:hover{opacity:1}
+.serifq{font:400 17px/1.5 Literata,Georgia,'Noto Serif SC',serif}
+button.pcov{padding:0;cursor:pointer;min-height:0}
 </style>
 
 </head>
