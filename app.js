@@ -1561,11 +1561,12 @@ function renderStudy() {
   wrap.append(wordColumns(head, lemma, lx, { ...ctx, helpLang: settings().helpLang }), actions);
 
   setTimeout(() => autoPlay(lemma), 150);
-  // warm the next word's French definition
+  // warm the next word's definition
   const nxt = v.items[v.i + 1];
   if (nxt && settings().autoFr && aiConsented() && true) {
     const ne = v.ch.words[nxt];
-    askAI('fr', nxt, { sentence: ne.ex[0] || '', pos: S.lex?.[nxt]?.p?.[0] || ne.pos, level: ne.lv }).catch(() => {});
+    // only when the built-in dictionary has nothing for it (otherwise the AI text is never shown)
+    getWikt(nxt).then((r) => { if (r?.d?.length) return; askAI('fr', nxt, { sentence: ne.ex[0] || '', pos: S.lex?.[nxt]?.p?.[0] || ne.pos, level: ne.lv }).catch(() => {}); }).catch(() => {});
   }
 }
 // study + word pages on wide screens: page itself doesn't scroll, each column scrolls on its own
@@ -2085,6 +2086,8 @@ function renderSettings() {
       h('nav', { class: 'setnav' }, TABS.map(([k, t]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { v.tab = k; render(); } }, t))),
       h('div', { class: 'setbody' }, ...PANES[tab]().filter(Boolean))));
   $app.append(wrap);
+  // wide screens: the title and the tab list stay put, only the right column scrolls
+  if (innerWidth > 760) { wrap.classList.add('fixed'); fitFixed(wrap); const body = wrap.querySelector('.setbody'); if (v.setY) requestAnimationFrame(() => { body.scrollTop = v.setY[tab] || 0; }); body.addEventListener('scroll', () => { (v.setY = v.setY || {})[tab] = body.scrollTop; }, { passive: true }); }
 }
 
 // ---------- boot ----------
@@ -4770,7 +4773,8 @@ function openSearch() {
   inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && first) { e.preventDefault(); pick(first); } });
   const m = modal([inp, list]);
   m.classList.add('srmodal');
-  setTimeout(() => inp.focus(), 30);
+  // focus inside the tap itself so the iPad keyboard comes up at once
+  inp.focus(); setTimeout(() => { if (document.activeElement !== inp) inp.focus(); }, 30);
 }
 
 // ---------- Settings → Word page: a tiny sketch of the page; drag blocks between the columns, tap the switch to hide ----------
