@@ -863,7 +863,7 @@ function renderHome() {
   const week = (() => { let s = 0; const d = new Date(); for (let i = 0; i < 7; i++) { const x = new Date(d - i * 86400000); const k = `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`; s += S.profile.days[k] || 0; } return s; })();
   const fileIn = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importEpub(f); } });
   const all = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG);
-  const books = shelfSort(all.filter(([, b]) => b.kind !== 'poems'));
+  const books = shelfSort(all.filter(([, b]) => b.kind !== 'poems'), 'books');
   const ens = enabledLangs();
   const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
   $app.append(topBar('', null, h('span', { class: 'topx' }, lsw)), h('div', { class: 'wrap' },
@@ -881,7 +881,7 @@ function renderHome() {
       h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
     books.length ? shelfGrid('books', innerWidth < 600 ? 150 : 180, innerWidth < 600 ? 10 : 16, books.map(([id, b]) => {
       const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
-      return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), onclick: () => openBook(id) },
+      return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), 'data-id': id, onclick: () => openBook(id) },
         b.cover ? h('span', { class: 'bcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : null,
         h('span', { class: 'small mute' }, flag(b.lang || 'fr'), b.author || ''),
         h('span', { class: 'bt' }, b.title),
@@ -898,8 +898,13 @@ function shelfToggle(key) {
   return h('button', { class: 'shelftog', 'data-shelf': key, hidden: true, onclick: () => { S.shelfOpen = { ...(S.shelfOpen || {}), [key]: !open }; render(); } }, open ? 'Less' : 'All');
 }
 // shelf order: settings.shelfOrder 'recent' (last opened) | 'added' (import order) | 'title' (A–Z)
-function shelfSort(list) {
+function shelfSort(list, key) {
   const o = settings().shelfOrder || 'recent';
+  if (o === 'manual') {
+    // your own order (long-press a cover on Home and drag it); books added since go first, newest first
+    const man = settings().shelfManual?.[key] || [], pos = new Map(man.map((id, i) => [id, i]));
+    return list.sort((a, b) => { const pa = pos.has(a[0]) ? pos.get(a[0]) : -1 - (a[1].added || 0) / 1e13, pb = pos.has(b[0]) ? pos.get(b[0]) : -1 - (b[1].added || 0) / 1e13; return pa - pb; });
+  }
   if (o === 'title') return list.sort((a, b) => (a[1].title || '').localeCompare(b[1].title || '', undefined, { sensitivity: 'base', numeric: true }));
   if (o === 'added') return list.sort((a, b) => (a[1].added || 0) - (b[1].added || 0));
   return list.sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
@@ -927,7 +932,65 @@ function shelfGrid(key, minW, gap, cards) {
   };
   requestAnimationFrame(fit);
   window.addEventListener('resize', fit, { passive: true });
+  if (settings().shelfOrder === 'manual') shelfDrag(g, key);
   return g;
+}
+// manual order: hold a cover ~0.45 s, it lifts; drag it over the others to move it; let go to save
+function shelfDrag(g, key) {
+  let hold = null, drag = null;
+  const cards = () => [...g.children].filter((x) => x.dataset.id);
+  const cancelHold = () => { clearTimeout(hold?.timer); hold = null; };
+  g.addEventListener('pointerdown', (e) => {
+    const c = e.target.closest?.('[data-id]'); if (!c || !g.contains(c) || drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    hold = { c, x: e.clientX, y: e.clientY, id: e.pointerId, timer: setTimeout(() => start(e), 450) };
+  });
+  const start = (e) => {
+    const c = hold?.c; if (!c) return; hold = null;
+    const r = c.getBoundingClientRect();
+    drag = { c, id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top, x: e.clientX, y: e.clientY };
+    try { g.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    c.classList.add('lift'); g.classList.add('sorting');
+    try { navigator.vibrate?.(10); } catch (_) { /* ignore */ }
+    place();
+  };
+  const place = () => {
+    const c = drag.c; c.style.transform = 'none';
+    const r = c.getBoundingClientRect();
+    c.style.transform = `translate(${(drag.x - drag.dx - r.left).toFixed(1)}px,${(drag.y - drag.dy - r.top).toFixed(1)}px) scale(1.06)`;
+  };
+  g.addEventListener('pointermove', (e) => {
+    if (hold && e.pointerId === hold.id && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 8) cancelHold();
+    if (!drag || e.pointerId !== drag.id) return;
+    e.preventDefault();
+    drag.x = e.clientX; drag.y = e.clientY;
+    // the card under the finger makes room: the dragged one moves before or after it
+    const over = cards().find((x) => { if (x === drag.c) return false; const b = x.getBoundingClientRect(); return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom; });
+    if (over) {
+      const list = cards(), from = list.indexOf(drag.c), to = list.indexOf(over);
+      const before = list.map((x) => [x, x.getBoundingClientRect()]);
+      if (from < to) over.after(drag.c); else over.before(drag.c);
+      // the others slide to their new places
+      for (const [x, b0] of before) { if (x === drag.c) continue; const b1 = x.getBoundingClientRect(); const dx = b0.left - b1.left, dy = b0.top - b1.top; if (dx || dy) x.animate?.([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' }); }
+    }
+    place();
+  });
+  const end = (e) => {
+    cancelHold();
+    if (!drag || e.pointerId !== drag.id) return;
+    const c = drag.c; drag = null;
+    c.classList.remove('lift'); g.classList.remove('sorting');
+    const t = c.style.transform; c.style.transform = '';
+    c.animate?.([{ transform: t }, { transform: 'none' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    // the release is not a tap
+    const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); }; addEventListener('click', eat, true); setTimeout(() => removeEventListener('click', eat, true), 350);
+    const ids = cards().map((x) => x.dataset.id);
+    const man = { ...(settings().shelfManual || {}) }; const old = (man[key] || []).filter((id) => !ids.includes(id)); man[key] = [...ids, ...old];
+    saveSettings({ shelfManual: man });
+  };
+  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  // while a cover is lifted the page must not scroll
+  g.addEventListener('touchmove', (e) => { if (drag) e.preventDefault(); }, { passive: false });
+  g.addEventListener('contextmenu', (e) => { if (drag || hold) e.preventDefault(); });
 }
 // ---------- covers ----------
 async function shrinkImage(blob, maxH = 600) {
@@ -1951,7 +2014,7 @@ function renderSettings() {
           draw(); return box;
         })()),
         row('Shelf rows', (() => { const s2 = h('select', { onchange: () => saveSettings({ shelfRows: +s2.value }) }, [[1, '1'], [2, '2']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfRows === 1 ? 1 : 2) === val) o.selected = true; return o; })); return s2; })()),
-        row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })())),
+        row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z'], ['manual', 'Manual']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })())),
       sec('Appearance',
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
       row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
@@ -4319,12 +4382,12 @@ async function migratePoems() {
 }
 function poemShelf() {
   const fi = h('input', { type: 'file', multiple: true, accept: '.epub,.txt,.md,text/plain,application/epub+zip', style: 'display:none', onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; importPoems(fs); } });
-  const list = shelfSort([...S.books.entries()].filter(([, b]) => b.kind === 'poems' && (b.lang || 'fr') === LANG));
+  const list = shelfSort([...S.books.entries()].filter(([, b]) => b.kind === 'poems' && (b.lang || 'fr') === LANG), 'poems');
   return h('section', { class: 'florilege' },
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:36px' },
       h('h2', {}, 'Florilège'),
       h('span', { class: 'shelfbtns' }, shelfToggle('poems'), h('button', { class: 'small imp', onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import')), fi),
-    list.length ? shelfGrid('poems', 130, 18, list.map(([id, b]) => h('button', { class: 'pcard', onclick: () => openBook(id) },
+    list.length ? shelfGrid('poems', 130, 18, list.map(([id, b]) => h('button', { class: 'pcard', 'data-id': id, onclick: () => openBook(id) },
       b.cover ? h('span', { class: 'pcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : h('span', { class: 'pcov blank' }, h('i', {}, (b.title || '?')[0])),
       h('span', { class: 'pt' }, b.title), b.author ? h('span', { class: 'small mute' }, b.author) : null)))
       : h('div', { class: 'empty' }, h('p', { class: 'mute' }, 'EPUB · TXT')));

@@ -866,6 +866,11 @@ button.fav.on svg path{fill:currentColor}
 .wrap.rv{display:flex;flex-direction:column;min-height:calc(100vh - 58px);min-height:calc(100dvh - 58px);padding-bottom:0;box-sizing:border-box}
 .wrap.rv>.actions.dock{margin-top:auto;position:sticky;bottom:0}
 .wrap.rv>.actions.dock::before{content:'';display:block;position:absolute;left:0;right:0;top:-20px;height:20px;pointer-events:none}
+/* v68 manual shelf order */
+.shelf .book,.shelf .pcard{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.shelf [data-id].lift{position:relative;z-index:20;box-shadow:0 18px 40px rgba(0,0,0,.22);transition:box-shadow .2s;pointer-events:none}
+.shelf.sorting{touch-action:none}
+.shelf.sorting [data-id]:not(.lift){transition:none}
 </style>
 
 </head>
