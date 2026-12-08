@@ -747,6 +747,18 @@ button.imp{height:32px;min-height:32px;padding:0 12px;font:600 12px var(--bd);bo
 .notesrow{padding:4px 18px}
 .notesrow>:last-child:not(.nrhead){margin-bottom:12px}
 @media (max-width:600px){.booktools>button.bkopen{height:44px;min-height:44px;font-size:14px;padding:0 18px}}
+/* v57 */
+.booktools{display:flex;align-items:stretch;justify-content:space-between;flex-wrap:nowrap;gap:12px}
+.bkleft{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:8px;min-width:0}
+.bkright{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:6px}
+.bkright>button.bkopen{margin-left:0}
+.bkleft>.seg{height:32px;min-height:32px;flex:none;display:inline-flex}
+.bkleft>.seg button{font:600 12px var(--bd);padding:0 12px;white-space:nowrap;height:100%;min-height:0;flex:none}
+.bkright>button.bkopen{height:48px;min-height:48px;font:700 15px var(--hd);letter-spacing:.01em;padding:0 26px;border-radius:10px}
+@media (max-width:600px){.bkright>button.bkopen{height:44px;min-height:44px;font-size:14px;padding:0 18px}}
+.ctog{cursor:pointer}
+.wrap>div:has(>h2):has(button.imp){margin:30px 0 14px}
+.florilege>div:first-child{margin-top:40px!important;margin-bottom:14px}
 </style>
 
 </head>

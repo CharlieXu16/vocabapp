@@ -592,7 +592,7 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name; if (!view._back) snapPage(S.view); S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view); }
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); const from = S.view.name, old = S.view; if (!view._back) snapPage(S.view); S.view = view; render(); window.scrollTo(0, 0); pageAnim(from, view, old); }
 // a still picture (DOM copy) of the page being left, shown underneath while swiping back to it
 function snapPage(v) {
   if (!v || v.name === 'read') { if (v) v._snap = null; return; }
@@ -602,7 +602,7 @@ function snapPage(v) {
 // page transitions: a new page grows out of what was tapped, Back slides the previous page in from the left
 const lastTap = { t: 0, r: null };
 addEventListener('click', (e) => { const el = e.target.closest?.('.book,.pcard,.step,.chap,.secrow,.bm,.nbcard,.ncard,button'); if (!el || el.closest('.top,.modal,.lookup')) return; const r = el.getBoundingClientRect(); lastTap.t = Date.now(); lastTap.r = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; }, true);
-function pageAnim(from, view) {
+function pageAnim(from, view, old) {
   if (!$app.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (from === view.name && ['read', 'study', 'review', 'words'].includes(from)) return;
   const back = !!view._back;
@@ -616,11 +616,24 @@ function pageAnim(from, view) {
     const a = $app.getBoundingClientRect(), H = Math.min(a.height, innerHeight), W = a.width;
     const t = Math.max(0, r.top - a.top), l = Math.max(0, r.left - a.left), rr = Math.max(0, W - (r.right - a.left)), bb = Math.max(0, a.height - (r.bottom - a.top));
     const ox = (r.left + r.width / 2) - a.left, oy = (r.top + r.height / 2) - a.top;
-    kf = [{ clipPath: `inset(${t}px ${rr}px ${bb}px ${l}px round 12px)`, transform: `scale(${Math.max(0.5, Math.min(0.95, r.width / W)).toFixed(3)})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.6 },
-      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 0px)`, transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1 }];
+    const s0 = Math.max(0.5, Math.min(0.95, r.width / W)).toFixed(3);
+    kf = [{ clipPath: `inset(${t}px ${rr}px ${bb}px ${l}px round 12px)`, transform: `scale(${s0})`, transformOrigin: `${ox}px ${oy}px`, opacity: 0.6, offset: 0 },
+      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 6px)`, transform: 'scale(1.012)', transformOrigin: `${ox}px ${oy}px`, opacity: 1, offset: 0.72 },
+      { clipPath: `inset(0px 0px ${Math.max(0, a.height - H)}px 0px round 0px)`, transform: 'none', transformOrigin: `${ox}px ${oy}px`, opacity: 1, offset: 1 }];
+    dur = 420;
+    // the page you came from stays visible underneath while the new one grows out of it
+    const sn = old?._snap;
+    if (sn) {
+      const under = h('div', { class: 'swipeunder', 'aria-hidden': 'true' });
+      const inner = sn.node.cloneNode(true); inner.removeAttribute('id'); inner.style.transform = `translateY(${-sn.y}px)`;
+      under.append(inner); document.body.append(under);
+      $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)';
+      setTimeout(() => { under.remove(); $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; }, dur + 30);
+      try { under.animate([{ opacity: 1 }, { opacity: 0.85 }], { duration: dur, fill: 'forwards' }); } catch (e) { /* ignore */ }
+    }
   } else kf = [{ transform: 'scale(.965)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   // layouts that measured the page mid-animation measure again once it has settled
-  try { $app.animate(kf, { duration: dur, easing: 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
+  try { $app.animate(kf, { duration: dur, easing: r && !back ? 'cubic-bezier(.22,.9,.3,1)' : 'cubic-bezier(.2,.8,.2,1)' }).onfinish = () => dispatchEvent(new Event('resize')); } catch (e) { /* ignore */ }
 }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
@@ -1191,10 +1204,8 @@ function renderBook(id) {
         h('h1', {}, b.title))));
   const list = h('div', {});
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
-    b.kind === 'poems' ? poemModeSeg(id, b) : null,
-    studyBySeg(id, b),
-    h('span', { class: 'bkgap' }),
-    moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read')), list);
+    h('div', { class: 'bkleft' }, b.kind === 'poems' ? poemModeSeg(id, b) : null, studyBySeg(id, b)),
+    h('div', { class: 'bkright' }, moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'))), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -1233,7 +1244,7 @@ function fillChapter(box, bookId, b, c, idx, ch) {
   const doneBtn = h('button', { class: 'small ' + (c.done ? 'primary' : ''), onclick: () => { c.done = !c.done; S.openDone?.delete(key); queueWrite(bookId, { chapters: b.chapters }); fillChapter(box, bookId, b, c, idx, ch); } }, c.done ? '✓ Done' : 'Mark done');
   box.replaceChildren(
     h('div', { class: 'chead' },
-      h('div', { class: 'ctitle' },
+      h('div', { class: 'ctitle' + (hasSecs(c) ? ' ctog' : ''), onclick: hasSecs(c) ? () => { S.secOpen = S.secOpen || new Map(); const k = bookId + ':' + idx; const cur = S.secOpen.has(k) ? S.secOpen.get(k) : (studyBySec(b) && hasSecs(c)); S.secOpen.set(k, !cur); fillChapter(box, bookId, b, c, idx, ch); } : null },
         h('span', { class: 'cno' }, ROMAN(idx + 1)),
         h('span', { class: 'ct' }, c.t),
         h('span', { class: 'cov small mute' }, `Coverage ${(st.cov * 100).toFixed(1)}% · ${(st.covL * 100).toFixed(1)}% with Studying`)),
@@ -4115,9 +4126,8 @@ function renderPoemBook(id) {
       h('button', { class: 'pcov big' + (b.cover ? '' : ' blank'), 'aria-label': 'Cover', onclick: () => pickCover(id) }, b.cover ? h('img', { src: '_blob/' + b.cover, alt: '' }) : h('i', {}, (b.title || '?')[0])),
       h('div', {}, b.author ? h('p', { class: 'small mute', style: 'margin:0' }, b.author) : null, h('h1', {}, b.title))),
     h('div', { class: 'booktools' },
-      poemModeSeg(id, b),
-      h('span', { class: 'bkgap' }),
-      moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read')),
+      h('div', { class: 'bkleft' }, poemModeSeg(id, b)),
+      h('div', { class: 'bkright' }, moreMenu([['Rename', () => renameBook(id)], ['Cover', () => pickCover(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'))),
     bookmarksRow(id), bookNotesRow(id),
     h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => {
       S.secOpen = S.secOpen || new Map();
