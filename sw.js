@@ -1,6 +1,6 @@
 // Service worker: works offline, serves chapter files/covers at _blob/<id> from IndexedDB.
-const VERSION = 'v42';
-const SHELL = `shell-${VERSION}`, DATA = 'data-v2', RUNTIME = 'runtime-v1';
+const VERSION = 'v43';
+const SHELL = `shell-${VERSION}`, DATA = 'data-v3', RUNTIME = 'runtime-v1';
 const SHELL_FILES = ['./', 'index.html', 'app.js', 'core.js', 'platform.js', 'config.js', 'lib/jszip.min.js', 'lib/anthropic.mjs', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {

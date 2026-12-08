@@ -79,7 +79,7 @@ for (const [lem, arr] of best) {
   const pick = [], heads = new Set(), bags = [];
   const bag = (t) => new Set(t.toLowerCase().split(/[^\p{L}']+/u).filter(Boolean));
   const near = (a, b) => { let k = 0; for (const x of a) if (b.has(x)) k++; return k / Math.min(a.size, b.size) >= 0.7; };
-  for (const c of arr) { const hd = c[1].toLowerCase().slice(0, 14); if (heads.has(hd)) continue; const bg = bag(c[1]); if (bags.some((b) => near(b, bg))) continue; heads.add(hd); bags.push(bg); pick.push(c.slice(1)); if (pick.length === 3) break; }
+  for (const c of arr) { const hd = c[1].toLowerCase().slice(0, 14); if (heads.has(hd)) continue; const bg = bag(c[1]); if (bags.some((b) => near(b, bg))) continue; heads.add(hd); bags.push(bg); pick.push(c.slice(1)); if (pick.length === 5) break; }
   shards[fnv(lem) % 64][lem] = pick.map((p) => (p[2] ? p : p[1] ? p.slice(0, 2) : [p[0]]));
   n++;
 }

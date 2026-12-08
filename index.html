@@ -558,6 +558,64 @@ html.touchdev .lkable input,html.touchdev .lkable textarea{-webkit-user-select:t
 .snap .ticks{display:flex;justify-content:space-between;font:600 11px var(--bd);color:var(--mute)}
 .snap .ticks span.on{color:var(--ink)}
 .poemrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+
+/* v43: word page columns: headword pinned, left blocks scroll under it, right column scrolls on its own */
+.study>.lcol{display:flex;flex-direction:column;gap:16px}
+.wrap.fixed .study>.lcol{overflow:hidden;padding-bottom:0}
+.lcol>.head{flex:none}
+.lscroll{display:flex;flex-direction:column;gap:16px;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:16px}
+@media(max-width:760px){.wrap.fixed .study>.lcol{overflow:visible}.lscroll{overflow:visible;flex:none}}
+/* settings: low-fi word page layout */
+.lyed{margin:14px 0 6px}
+.lyframe{display:grid;grid-template-columns:1fr 1.25fr;gap:10px;border:1px solid var(--edge);border-radius:12px;padding:10px;background:var(--soft);max-width:520px}
+.lycol{display:flex;flex-direction:column;gap:6px;min-height:120px;border-radius:8px;padding:6px;border:1px dashed transparent}
+.lycol.over{border-color:var(--mute)}
+.lyhead{border-radius:6px;background:var(--bg);padding:10px 10px 12px;border:1px solid var(--line)}
+.lyhead b{display:block;font:700 22px/1 var(--hd)}
+.lyhead i{display:block;height:5px;width:45%;background:var(--line);border-radius:3px;margin-top:8px}
+.lyhead span{font:600 10px var(--bd);color:var(--mute);letter-spacing:.08em;text-transform:uppercase}
+.lychip{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:600 12px var(--bd);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.lychip .lygrip{color:var(--mute);font-size:11px;letter-spacing:-1px}
+.lychip .lyname{flex:1}
+.lychip.off .lyname{color:var(--mute);text-decoration:line-through}
+.lychip.drag{position:fixed;z-index:80;box-shadow:0 8px 24px rgba(0,0,0,.18);pointer-events:none;cursor:grabbing}
+.lyslot{height:30px;border-radius:6px;border:1px dashed var(--mute)}
+.lychip input.sw{transform:scale(.75);margin:-4px -6px}
+
+/* v43: Florilège (poem collections) */
+.poems{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:18px}
+.pcard{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;background:transparent;border:0;padding:0;min-height:0;color:var(--ink)}
+.pcov{display:block;width:100%;aspect-ratio:3/4;border-radius:4px;overflow:hidden;background:var(--soft);border:1px solid var(--line);margin-bottom:6px}
+.pcov img{width:100%;height:100%;object-fit:cover;display:block}
+.pcov.blank{display:flex;align-items:center;justify-content:center}
+.pcov.blank i{font:italic 400 42px/1 Literata,Georgia,serif;color:var(--mute)}
+.pcov.big{width:92px;flex:none;margin:0}
+.pt{font:500 15px/1.3 Literata,Georgia,'Noto Serif SC',serif}
+.pbhead{display:flex;gap:22px;align-items:flex-end;margin-bottom:8px}
+.pbook h1{font:400 clamp(30px,4vw,44px)/1.1 Literata,Georgia,'Noto Serif SC',serif;letter-spacing:0}
+.ptoc{list-style:none;padding:0;margin:26px 0 0;columns:2 280px;column-gap:40px}
+.ptoc li{break-inside:avoid}
+.ptoc button{display:flex;gap:8px;width:100%;justify-content:flex-start;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--ink);padding:10px 0;min-height:0;font:400 16px/1.4 Literata,Georgia,'Noto Serif SC',serif}
+.seg.pmode{min-width:150px;flex:none}
+.bmrow{margin:18px 0 6px}
+.bmlist{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
+.bm{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;min-width:180px;max-width:260px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);padding:10px 12px;min-height:0}
+.bmt{font:400 14px/1.4 Literata,Georgia,serif;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+button.icon.bmk.on svg path{fill:currentColor}
+.reader.poem .flow p{white-space:pre-line;text-indent:0;text-align:left;hyphens:none;-webkit-hyphens:none;margin-bottom:1.1em}
+.reader.poem .flow .w{background-color:transparent!important}
+.reader.poem .rnote{border-left:1px solid color-mix(in srgb,var(--rfg) 12%,transparent)}
+.npage{position:relative}
+.pntext{position:absolute;inset:0;width:100%;height:100%;border:0;outline:0;resize:none;background:transparent;color:var(--rfg);font:400 17px/1.7 Literata,Georgia,'Noto Serif SC',serif;padding:0;margin:0}
+.npage .ink{pointer-events:none}
+.pvflash{animation:pvf 2.2s ease}
+@keyframes pvf{0%,40%{background:color-mix(in srgb,var(--rnote) 70%,transparent)}100%{background:transparent}}
+.poemview .pvtitle{font:400 26px/1.2 Literata,Georgia,'Noto Serif SC',serif;margin:6px 0 4px}
+.pvsel{max-width:100%;margin-bottom:10px}
+.pvtext p{white-space:pre-line;font:400 17px/1.65 Literata,Georgia,'Noto Serif SC',serif;margin:0 0 1em}
+.pvtext mark,.pvtext .pvhit{background:color-mix(in srgb,#E2B33C 35%,transparent);color:inherit;padding:0 2px}
+.lookup .actions.lkact1{margin:0;padding:12px 28px 18px;border-top:1px solid var(--line);display:grid}
+button.psrc{border:0;background:transparent;padding:0;min-height:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 </style>
 
 </head>

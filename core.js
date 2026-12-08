@@ -41,7 +41,7 @@ const textOf = (el) => (el ? (el.textContent || '').replace(/\s+/g, ' ').trim() 
 const BLOCKS = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'dd', 'dt', 'pre', 'td', 'th', 'figcaption', 'div', 'section']);
 
 // Walk a body and return [{id, text, heading}] in reading order, with the ids met before each block.
-function blocksOf(doc) {
+function blocksOf(doc, keepBr) {
   const body = byLocal(doc, 'body')[0] || doc.documentElement;
   const out = [];
   let pendingIds = [];
@@ -59,7 +59,13 @@ function blocksOf(doc) {
           const cid = c.getAttribute('id') || c.getAttribute('name');
           if (cid) pendingIds.push(cid);
         }
-        const t = textOf(n);
+        let t;
+        if (keepBr && byLocal(n, 'br').length) {
+          // poems: keep verse lines (a private-use mark survives the whitespace squeeze)
+          const c = n.cloneNode(true);
+          for (const br of byLocal(c, 'br')) br.parentNode.replaceChild(c.ownerDocument.createTextNode('\uE000'), br);
+          t = textOf(c).replace(/\s*\uE000\s*/g, '\n').replace(/^\n+|\n+$/g, '');
+        } else t = textOf(n);
         if (t) {
           out.push({ ids: pendingIds, text: t, heading: /^h[1-6]$/.test(name) });
           pendingIds = [];
@@ -74,7 +80,7 @@ function blocksOf(doc) {
   return out;
 }
 
-export async function parseEpub(zip, DOMParserImpl) {
+export async function parseEpub(zip, DOMParserImpl, opts = {}) {
   const parser = new DOMParserImpl();
   const xml = async (path) => {
     const f = zip.file(path);
@@ -176,7 +182,7 @@ export async function parseEpub(zip, DOMParserImpl) {
   for (const href of spine) {
     const d = await html(href);
     if (!d) continue;
-    const bl = blocksOf(d);
+    const bl = blocksOf(d, opts.keepBr);
     stream.push({ href, ids: [], text: '', heading: false, fileStart: true });
     for (const b of bl) stream.push({ href, ...b });
   }

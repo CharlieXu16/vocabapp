@@ -184,6 +184,7 @@ function applyDoc(id, data0) {
   if (id === 'profile') S.profile = { days: data.days || {}, settings: data.settings || {} };
   else if (id.startsWith('book-')) { if (data.deleted || !Array.isArray(data.chapters)) S.books.delete(id); else S.books.set(id, data); }
   else if (id.startsWith('notes-')) S.notes.set(id.slice(6), data.items || []);
+  else if (id.startsWith('pnote-')) (S.pnotes = S.pnotes || new Map()).set(id.slice(6), data.t || {});
   else if (id.startsWith('postits-')) { if (!S.postDirty?.has(id.slice(8))) (S.postits = S.postits || new Map()).set(id.slice(8), data.items || []); }
   else if (id.startsWith('ink-')) { const k = id.slice(4); if (data.m) (S.inkMeta = S.inkMeta || new Map()).set(k, data.m); if (data.t) (S.inkT = S.inkT || new Map()).set(k, data.t); if (!S.inkDirty?.has(k)) { const pend = S.inkPend?.get(k); S.ink.set(k, (data.s || []).concat(pend ? [...pend] : [])); } }
   else if (/^w(fr|it|en)-/.test(id)) {
@@ -702,13 +703,14 @@ function renderHome() {
   for (const e of S.words.values()) { if (e.s === 'S') sure++; else if (e.s === 'L') learning++; }
   const week = (() => { let s = 0; const d = new Date(); for (let i = 0; i < 7; i++) { const x = new Date(d - i * 86400000); const k = `${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}`; s += S.profile.days[k] || 0; } return s; })();
   const fileIn = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) importEpub(f); } });
-  const books = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+  const all = [...S.books.entries()].filter(([, b]) => (b.lang || 'fr') === LANG);
+  const books = all.filter(([, b]) => b.kind !== 'poems').sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
   const ens = enabledLangs();
   const lsw = ens.length > 1 ? h('div', { class: 'langsw', role: 'tablist' }, ens.map((l) => h('button', { class: 'lsw' + (l === LANG ? ' on' : ''), role: 'tab', 'aria-selected': String(l === LANG), onclick: () => { setLang(l); render(); } }, LANGS[l].native))) : null;
   $app.append(topBar('', null, h('span', { class: 'topx' }, lsw)), h('div', { class: 'wrap' },
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
-    homeSteps(books),
+    homeSteps(all.filter(([, b]) => b.kind !== 'poems' || b.mode === 'study')),
     h('div', { class: 'stats' },
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Sure`), h('b', {}, sure)),
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'L' }) }, h('span', { class: 'small mute' }, `${LANGS[LANG].name} · Studying`), h('b', {}, learning)),
@@ -725,7 +727,8 @@ function renderHome() {
         h('span', { class: 'bt' }, b.title),
         h('span', { class: 'small mute', style: 'margin-bottom:8px' }, `${done} / ${total} chapters`),
         h('span', { class: 'bar' }, h('i', { style: `width:${total ? (100 * done) / total : 0}%` })));
-    })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet'))));
+    })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet')),
+    poemShelf()));
 }
 
 // ---------- covers ----------
@@ -856,6 +859,30 @@ async function editChapters(bookId) {
 }
 
 // ---------- import ----------
+// analyse chapters and store them as a book (used for books and poem collections)
+async function saveBook(chosen, meta, extra = {}, say = () => {}, getCover) {
+  await loadLexicon((n, got) => say(`Loading lexicon ${n} ${(got / 1e6).toFixed(1)} MB…`));
+  say('Analysing words…');
+  await sleep(30);
+  const a = analyseBook(chosen, S.forms, S.lex, S.names, LANG);
+  const id = 'book-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  const chapters = [];
+  for (let i = 0; i < chosen.length; i++) {
+    say(`Saving chapter ${i + 1} / ${chosen.length}…`);
+    const assetId = await putJson({ title: chosen[i].title, paras: chosen[i].paras, ...a.chapters[i] });
+    const summary = {};
+    for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
+    chapters.push({ t: String(chosen[i].title || '').slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
+  }
+  say('Saving…');
+  const countsAsset = await putJson(a.bookCount);
+  let cover = null;
+  if (getCover) { say('Saving cover…'); cover = await getCover(); }
+  const doc = { title: String(meta.title || 'Untitled').slice(0, 300), author: (meta.author || '').slice(0, 200), lang: LANG, added: Date.now(), opened: Date.now(), chapters, counts: countsAsset, ...(cover ? { cover } : {}), ...extra };
+  S.books.set(id, doc);
+  queueWrite(id, doc, true);
+  return id;
+}
 async function importEpub(file) {
   const status = h('p', { class: 'mute' }, 'Reading EPUB…');
   const m = modal([h('h2', {}, 'Import ' + file.name), status]);
@@ -898,26 +925,8 @@ async function importEpub(file) {
       setLang(bl);
       const st = h('p', { class: 'mute' }, 'Loading lexicon…');
       m.querySelector('.sheet').replaceChildren(h('h2', {}, book.meta.title), st);
-      await loadLexicon((n, got) => { st.textContent = `Loading lexicon ${n} ${(got / 1e6).toFixed(1)} MB…`; });
-      st.textContent = 'Analysing words…';
-      await sleep(30);
-      const a = analyseBook(chosen, S.forms, S.lex, S.names, LANG);
-      const id = 'book-' + Date.now().toString(36);
-      const chapters = [];
-      for (let i = 0; i < chosen.length; i++) {
-        st.textContent = `Saving chapter ${i + 1} / ${chosen.length}…`;
-        const assetId = await putJson({ title: chosen[i].title, paras: chosen[i].paras, ...a.chapters[i] });
-        const summary = {};
-        for (const e of Object.values(a.chapters[i].words)) summary[e.g] = (summary[e.g] || 0) + 1;
-        chapters.push({ t: chosen[i].title.slice(0, 200), asset: assetId, tokens: a.chapters[i].tokens, groups: summary, done: false });
-      }
-      st.textContent = 'Saving…';
-      const countsAsset = await putJson(a.bookCount);
       let cover = null;
-      try { st.textContent = 'Saving cover…'; cover = await coverFromZip(zip, book.meta.coverHref); } catch (e) { console.warn('cover', e); }
-      const doc = { title: book.meta.title.slice(0, 300), author: (book.meta.author || '').slice(0, 200), lang: LANG, added: Date.now(), opened: Date.now(), chapters, counts: countsAsset, ...(cover ? { cover } : {}) };
-      S.books.set(id, doc);
-      queueWrite(id, doc, true);
+      const id = await saveBook(chosen, book.meta, {}, (t) => { st.textContent = t; }, async () => { try { cover = await coverFromZip(zip, book.meta.coverHref); } catch (e) { console.warn('cover', e); } return cover; });
       m.remove();
       openBook(id);
     };
@@ -974,6 +983,7 @@ async function openBook(id) {
 function renderBook(id) {
   const b = S.books.get(id);
   if (!b) return go({ name: 'home' });
+  if (isPoemRead(b)) return renderPoemBook(id);
   const body = h('div', { class: 'wrap' },
     h('div', { class: 'bkhead' },
       h('button', { class: 'bkcov' + (b.cover ? '' : ' empty'), 'aria-label': b.cover ? 'Change cover' : 'Add cover', title: b.cover ? 'Change cover' : 'Add cover', onclick: () => pickCover(id) },
@@ -982,9 +992,10 @@ function renderBook(id) {
         h('p', { class: 'small mute', style: 'margin:0' }, flag(b.lang || 'fr'), b.author || ''),
         h('h1', {}, b.title))));
   const list = h('div', {});
-  body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
+  body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
+    b.kind === 'poems' ? poemModeSeg(id, b) : null,
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], [b.poem ? 'Stop using as poems' : 'Use as poems', () => { b.poem = !b.poem; queueWrite(id, { poem: b.poem }); poemsChanged(); toast(b.poem ? 'Poem lines will appear in examples' : 'Removed from poems'); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
+    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -1124,7 +1135,6 @@ function renderStudy() {
     out.push(s.slice(last));
     return out;
   };
-  const sentPanel = h('div', { class: 'panel' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, { pos: lx.p?.[0] || e.pos, level: e.lv }));
 
   // dictionaries
   const ctx = { sentence, pos: lx.p?.[0] || e.pos, level: e.lv };
@@ -1134,9 +1144,7 @@ function renderStudy() {
     h('button', { class: 'primary', onclick: () => answer('L') }, 'STUDY'));
 
   wrap.classList.add('lkable');
-  wrap.append(h('div', { class: 'study' },
-    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, sentPanel),
-    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, ...wordRight(lemma, lx, { ...ctx, helpLang: settings().helpLang }, pagePanel))), actions);
+  wrap.append(wordColumns(head, lemma, lx, { ...ctx, helpLang: settings().helpLang }), actions);
 
   setTimeout(() => autoPlay(lemma), 150);
   // warm the next word's French definition
@@ -1565,26 +1573,15 @@ function renderSettings() {
     } }, 'Restore'))) : null;
   // --- word page: which sections, examples, poems ---
   const segPick = (key, opts, cur) => h('span', { class: 'seg', style: 'min-width:180px' }, opts.map(([val, t]) => h('button', { class: cur === val ? 'on' : '', onclick: (e) => { saveSettings({ [key]: val }); e.currentTarget.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === e.currentTarget)); } }, t)));
-  const snap = (key, max, cur, labels) => {
+  const snap = (key, max, cur, labels, off = 0) => {
     const r = h('input', { type: 'range', min: 0, max, step: 1, value: cur });
     const ticks = h('div', { class: 'ticks' }, labels.map((t, i) => h('span', { class: i === +cur ? 'on' : '' }, t)));
     r.addEventListener('input', () => { [...ticks.children].forEach((x, i) => x.classList.toggle('on', i === +r.value)); });
-    r.addEventListener('change', () => saveSettings({ [key]: +r.value }));
+    r.addEventListener('change', () => saveSettings({ [key]: +r.value + off }));
     return h('span', { class: 'snap' }, r, ticks);
   };
   const wsec = { ...(st.wsec || {}) };
   const secRows = WSECS.map(([k, name]) => row(name, sw(wsecOn(k), (x) => { const cur = { ...(settings().wsec || {}), [k]: x }; const patch = { wsec: cur }; if (k === 'mem') patch.memHints = x; saveSettings(patch); })));
-  const poemList = h('div', {});
-  const drawPoems = () => {
-    const ps = settings().poems || [], bs = [...S.books.entries()].filter(([, b]) => b.poem && !b.deleted);
-    poemList.replaceChildren(...ps.map((x, i) => h('div', { class: 'poemrow' }, h('span', {}, x.title, h('span', { class: 'small mute', style: 'margin-left:10px' }, LANGS[x.lang || 'fr']?.native || '')),
-      h('button', { onclick: () => confirmBox(`Remove ${x.title}?`, () => { const cur = (settings().poems || []).filter((_, j) => j !== i); saveSettings({ poems: cur }); poemsChanged(); drawPoems(); }) }, 'Remove'))),
-      ...bs.map(([id, b]) => h('div', { class: 'poemrow' }, h('span', {}, b.title, h('span', { class: 'small mute', style: 'margin-left:10px' }, 'Book')),
-        h('button', { onclick: () => { b.poem = false; queueWrite(id, { poem: false }); poemsChanged(); drawPoems(); } }, 'Remove'))));
-    if (!ps.length && !bs.length) poemList.append(h('div', { class: 'setrow' }, h('span', { class: 'mute' }, '—')));
-  };
-  drawPoems();
-  const poemFile = h('input', { type: 'file', accept: '.epub,.txt,.md,text/plain,application/epub+zip', style: 'display:none', onchange: async () => { const f = poemFile.files[0]; poemFile.value = ''; if (!f) return; try { await importPoems(f); drawPoems(); } catch (e) { toast('Could not read ' + f.name); } } });
   const TABS = [['general', 'General'], ['word', 'Word page'], ['audio', 'Audio'], ['dicts', 'Dictionaries'], ['ai', 'AI'], ['data', 'Account & data']];
   const tab = TABS.some(([k]) => k === v.tab) ? v.tab : 'general';
   const PANES = {
@@ -1610,12 +1607,12 @@ function renderSettings() {
       row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
       row('Word lists include', stepper('minCount', 1, 1, 10, (x) => `≥ ${x}×`)))],
     word: () => [
-      sec('Sections', ...secRows),
+      sec('Layout', layoutEditor()),
       sec('Examples',
+        row('Examples shown', snap('exN', 4, exN() - 1, ['1', '2', '3', '4', '5'], 1)),
         row('Poem lines', snap('poemN', 3, Math.min(3, st.poemN ?? 2), ['0', '1', '2', '3'])),
         row('English translation', sw(st.exEn !== false, (x) => saveSettings({ exEn: x }))),
-        row('Chinese translation', sw(st.exZh !== false, (x) => saveSettings({ exZh: x })))),
-      sec('Poems', poemList, h('div', { class: 'setrow' }, h('span', {}, 'Add a collection', h('span', { class: 'small mute', style: 'margin-left:10px' }, 'EPUB · TXT')), h('span', {}, poemFile, h('button', { onclick: () => poemFile.click() }, 'Import'))))],
+        row('Chinese translation', sw(st.exZh !== false, (x) => saveSettings({ exZh: x }))))],
     audio: () => [
       sec('Source',
         S.tts ? row('Words', segPick('wordAudio', [['ai', 'AI voice'], ['device', 'Device voice']], audioSrc('word'))) : row('Words', h('span', { class: 'small mute' }, 'Device voice')),
@@ -1673,7 +1670,7 @@ function renderSettings() {
   window.__vaReady = true;
   window.__va = { go, S, setLang , setTouch: (x) => { TOUCH_DEV = x; } };
   render();
-  loadLexicon().catch((e) => console.warn(e));
+  loadLexicon().then(() => migratePoems()).catch((e) => console.warn(e));
 })();
 
 // ---------- review ----------
@@ -1863,9 +1860,7 @@ function renderWordPage() {
     h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv hdr lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW'))));
   const set = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`); refreshUndo(); render(); };
   const wrap = h('div', { class: 'wrap fixed lkable', style: 'padding-top:16px' },
-    h('div', { class: 'study' },
-      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, h('div', { class: 'panel' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx))),
-      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, ...wordRight(lemma, lx, ctx, pagePanel))),
+    wordColumns(head, lemma, lx, ctx),
     h('div', { class: 'actions dock split' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => set('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => set('L') }, 'STUDY')));
   $app.append(wrap);
   fitFixed(wrap);
@@ -1922,9 +1917,9 @@ function simplifyStroke(st, eps = 0.35) {
 }
 function inkMeta(key) {
   const v = S.view; if (v?.name !== 'read') return S.inkMeta?.get(key) || null;
-  const isRef = key.includes('-ref-');
-  const pg = document.querySelector(isRef ? '.pages.rpg' : '.rpane:not(.rref) .pages');
-  const step = isRef ? v.refStep : v.step;
+  const isRef = key.includes('-ref-'), isPn = key.includes('-pn-');
+  const pg = document.querySelector(isPn ? '.pages.npage' : isRef ? '.pages.rpg' : '.rpane:not(.rref):not(.rnote) .pages');
+  const step = isPn ? v.pnStep : isRef ? v.refStep : v.step;
   return pg && step ? { step, w: pg.clientWidth, h: pg.clientHeight } : S.inkMeta?.get(key) || null;
 }
 function inkDoc(key) {
@@ -1942,8 +1937,8 @@ function flushInk() { for (const [key, t] of inkTimers) { clearTimeout(t); inkTi
 // handwriting is kept on screen until you leave the chapter; then you choose which pages to keep
 // small picture of one page: the text (cloned) with all handwriting on it
 function inkThumb(key, sp, step) {
-  const isRef = key.includes('-ref-');
-  const pg = document.querySelector(isRef ? '.pages.rpg' : '.rpane:not(.rref) .pages'), fl = pg?.querySelector(':scope > .flow');
+  const isRef = key.includes('-ref-'), isPn = key.includes('-pn-');
+  const pg = document.querySelector(isPn ? '.pages.npage' : isRef ? '.pages.rpg' : '.rpane:not(.rref):not(.rnote) .pages'), fl = isPn ? null : pg?.querySelector(':scope > .flow');
   const W = pg?.clientWidth || 800, H = pg?.clientHeight || 600, sc = Math.min(260 / W, 180 / H);
   const box = h('div', { class: 'ithumb', style: `width:${Math.round(W * sc)}px;height:${Math.round(H * sc)}px` });
   const inner = h('div', { style: `position:absolute;left:0;top:0;width:${W}px;height:${H}px;transform:scale(${sc});transform-origin:0 0` });
@@ -1984,11 +1979,11 @@ function askInk() {
     const rows = [];
     for (const key of pendingInk()) {
       const by = new Map();
-      const kStep = key.includes('-ref-') ? (v.refStep || 1) : step;
+      const kStep = key.includes('-ref-') ? (v.refStep || 1) : key.includes('-pn-') ? (v.pnStep || 1) : step;
       for (const st of S.inkPend.get(key)) { const sp = Math.max(0, Math.floor(st[1] / kStep)); if (!by.has(sp)) by.set(sp, []); by.get(sp).push(st); }
       for (const [sp, list] of [...by.entries()].sort((a, b) => a[0] - b[0])) {
         const cb = h('input', { type: 'checkbox' }); cb.checked = true;
-        rows.push({ key, list, cb, sp, step: kStep, label: (key.includes('-ref-') ? 'Reference · page ' : 'Page ') + (sp + 1) });
+        rows.push({ key, list, cb, sp, step: kStep, label: (key.includes('-ref-') ? 'Reference · page ' : key.includes('-pn-') ? 'Notes · page ' : 'Page ') + (sp + 1) });
       }
     }
     const finish = (keepAll) => {
@@ -2020,12 +2015,14 @@ async function renderReader() {
   const aa = h('button', { class: 'ghost', 'aria-label': 'Reading settings', onclick: () => readerSettings(aa) }, 'Aa');
   const rdBox = h('span', { class: 'rdbox' });
   const erBtn = iconBtn(ICON_ERASER, 'Eraser (hold)', null, { class: 'ghost icon eraser' });
-  v.dual = !!(b.ref && b.refOn);
+  v.poem = isPoemRead(b);
+  v.dual = !v.poem && !!(b.ref && b.refOn);
   const postBtn = iconBtn(ICON_POST, 'Add post-it', () => v.addPostit?.(), { class: 'ghost icon' });
-  const dualBtn = b.ref ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
+  const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow'));
+  const dualBtn = b.ref && !v.poem ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
-  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, postBtn, dualBtn, rdBox, aa, fsBtn), true);
+  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, bmBtn, postBtn, dualBtn, rdBox, aa, fsBtn), true);
   tb.classList.add('rtop', 'autohide');
   $app.append(tb);
   const stage = h('div', { class: `reader bg-${rbg()}` });
@@ -2045,7 +2042,8 @@ async function renderReader() {
   const mainPane = h('div', { class: 'rpane' }, pages, foot);
   const row = h('div', { class: 'rrow' }, mainPane);
   stage.append(row);
-  if (v.dual) stage.classList.add('dual');
+  if (v.dual || v.poem) stage.classList.add('dual');
+  if (v.poem) stage.classList.add('poem');
   // the top bar hides while reading; a finger (or mouse) tap in the top strip brings it back over the page for a while
   const barShow = (on) => {
     clearTimeout(v.barT);
@@ -2061,6 +2059,7 @@ async function renderReader() {
   stage.addEventListener('mousemove', (e) => { if (e.clientY - stage.getBoundingClientRect().top < 18 && !tb.classList.contains('show')) barShow(true); });
   $app.append(stage);
   if (v.dual) mountRef(v, b, row, stage);
+  if (v.poem) mountNotePage(v, b, row, stage);
   mountPostits(v, b, stage);
   flow.append(h('p', { class: 'mute' }, 'Loading…'));
   const [ch0] = await Promise.all([getChapter(c.asset), loadLexicon()]);
@@ -2100,6 +2099,7 @@ async function renderReader() {
     v.step = W + gap;
     v.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / v.step));
     v.sp = Math.min(v.sp || 0, v.nsp - 1);
+    if (v.findP != null) { const pe = flow.querySelector(`p[data-p="${v.findP}"]`); if (pe) { v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((pe.offsetLeft + 2) / v.step))); pe.classList.add('pvflash'); setTimeout(() => pe.classList.remove('pvflash'), 2200); } v.findP = null; }
     const dpr = window.devicePixelRatio || 1;
     ink.width = pages.clientWidth * dpr; ink.height = pages.clientHeight * dpr;
     noteBoxes(flow);
@@ -2120,6 +2120,7 @@ async function renderReader() {
     if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { o.cover?.remove(); } } else o.cover?.remove(); }
     redrawInk(); v.drawPostits?.();
     pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
+    v.noteShow?.(); v.bmkSync?.();
     clearTimeout(v.posT);
     v.posT = setTimeout(() => { b.pos = { ch: v.ch, sp: v.sp }; queueWrite(v.bookId, { pos: b.pos }); }, 800);
     if (v.sp >= nsp - 1) { if (!c.done) { c.done = true; queueWrite(v.bookId, { chapters: b.chapters }); } }
@@ -2208,7 +2209,7 @@ async function renderReader() {
     if (e.pointerType === 'touch' || e.pointerType === 'mouse') stage.classList.remove('pen');
     if (e.pointerType === 'touch') { sx = e.clientX; sy = e.clientY; st = Date.now(); }
     curlD = 0; curlAt = null;
-    if ((e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0)) && turnMode() !== 'slide' && !v.eraser && !v.dual && !e.target.closest?.('.rref')) {
+    if ((e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0)) && turnMode() !== 'slide' && !v.eraser && !v.dual && !v.poem && !e.target.closest?.('.rref,.rnote')) {
       const r = stage.getBoundingClientRect(), x = e.clientX - r.left, zone = Math.min(170, r.width * 0.18);
       const two = pages.clientWidth >= 760;
       if (x > r.width - zone && v.sp < (v.nsp || 1) - 1) curlD = 1;
@@ -2241,7 +2242,7 @@ async function renderReader() {
   stage.addEventListener('pointerup', (e) => {
     if (curlStop(e)) return;
     if (sx == null || e.pointerType !== 'touch') return;
-    if (e.target.closest?.('.rref')) { sx = null; return; }
+    if (e.target.closest?.('.rref,.rnote')) { sx = null; return; }
     const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
     if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st < 800 && !hasSel()) turn(dx < 0 ? 1 : -1);
   });
@@ -3007,7 +3008,7 @@ function startReadAloud(v, pages, flow, draw) {
 const hasSel = () => { if (S.csel) return true; const s2 = getSelection(); return s2 && !s2.isCollapsed && String(s2).trim().length > 0; };
 function applyReadStyle(stage, flow) {
   const rs = rset();
-  stage.className = `reader bg-${rbg()}` + (stage.classList.contains('dual') ? ' dual' : '');
+  stage.className = `reader bg-${rbg()}` + ['dual', 'poem', 'cs', 'pen'].filter((k) => stage.classList.contains(k)).map((k) => ' ' + k).join('');
   // Latin face first; Chinese falls through to an old-style Song (your uploaded font, an installed KingHwa OldSong, then Noto Serif SC)
   loadZhFont();
   const ZH = "'VA Zh','KingHwa_OldSong','京华老宋体','Noto Serif SC','Songti SC',serif";
@@ -3230,7 +3231,7 @@ function customSelect(v, stage, pages, flow, ctx) {
 }
 function repaintNotes() {
   const v = S.view; if (v?.name !== 'read') return;
-  const f = document.querySelector('.rpane:not(.rref) .flow') || document.querySelector('.reader .flow');
+  const f = document.querySelector('.rpane:not(.rref):not(.rnote) .flow') || document.querySelector('.reader .flow');
   if (f) paintNotes(f, v.bookId, v.ch);
   v.refPaint?.();
 }
@@ -3373,7 +3374,8 @@ function renderNotes() {
 
 // ---------- notebook: kept handwriting pages and post-its, outside the book ----------
 function inkKeyParts(key) {
-  let m = key.match(/^(.*)-ref-(\d+)$/); if (m) return { bookId: m[1], ref: true, ch: +m[2] };
+  let m = key.match(/^(.*)-pn-(\d+)$/); if (m) return { bookId: m[1], ref: false, pn: true, ch: +m[2] };
+  m = key.match(/^(.*)-ref-(\d+)$/); if (m) return { bookId: m[1], ref: true, ch: +m[2] };
   m = key.match(/^(.*)-xref[0-9a-z]+-(\d+)$/); if (m) return { bookId: m[1], ref: true, old: true, ch: +m[2] };
   m = key.match(/^(.*)-(\d+)$/); return m ? { bookId: m[1], ref: false, ch: +m[2] } : null;
 }
@@ -3407,6 +3409,11 @@ function notebookItems() {
     for (const st of strokes) { const sp = m?.step ? Math.max(0, Math.floor(st[1] / m.step)) : 0; if (!by.has(sp)) by.set(sp, []); by.get(sp).push(st); }
     for (const [sp, list] of by) out.push({ kind: 'ink', key, ...P, sp, list, m, b, t: S.inkT?.get(key) || 0 });
   }
+  for (const [bookId, t] of S.pnotes || []) for (const [k, text] of Object.entries(t || {})) {
+    if (!(text || '').trim()) continue;
+    const [ch, sp] = k.split(':').map(Number);
+    out.push({ kind: 'post', pn: true, pk: k, bookId, ch, sp, n: { text }, b: S.books.get(bookId), ref: false });
+  }
   for (const [bookId, items] of S.postits || []) for (const n of items) {
     if (!(n.text || '').trim() && !(n.s || []).length) continue;
     out.push({ kind: 'post', bookId, ch: n.ch, sp: n.sp || 0, n, b: S.books.get(bookId), ref: false });
@@ -3434,11 +3441,12 @@ function nbCard(x) {
   } else {
     const n = x.n;
     pic = h('div', { class: 'nbpost' }, n.text ? h('p', {}, n.text.slice(0, 400)) : null, (n.s || []).length ? strokeThumb(n.s, { x: 0, y: 0, w: n.w || 240, h: Math.max(60, bboxOf(n.s).y + bboxOf(n.s).h) }, 200) : null);
-    del = () => confirmBox('Delete this post-it?', () => { S.postits.set(x.bookId, postitsOf(x.bookId).filter((y) => y !== n)); savePostits(x.bookId); render(); });
+    del = x.pn ? () => confirmBox('Delete this note?', () => { const t = { ...(S.pnotes.get(x.bookId) || {}) }; t[x.pk] = ''; S.pnotes.set(x.bookId, t); queueWrite('pnote-' + x.bookId, { t: { [x.pk]: '' } }); render(); })
+      : () => confirmBox('Delete this post-it?', () => { S.postits.set(x.bookId, postitsOf(x.bookId).filter((y) => y !== n)); savePostits(x.bookId); render(); });
   }
   return h('div', { class: 'nbcard ' + x.kind },
     h('button', { class: 'nbpic', onclick: () => nbOpen(x) }, pic),
-    h('div', { class: 'nbcap' }, h('span', { class: 'mute small' }, `${x.kind === 'ink' ? 'Handwriting' : 'Post-it'} · p. ${x.sp + 1}`),
+    h('div', { class: 'nbcap' }, h('span', { class: 'mute small' }, `${x.kind === 'ink' ? 'Handwriting' : x.pn ? 'Note' : 'Post-it'} · p. ${x.sp + 1}`),
       h('button', { class: 'ghost icon nbdel', 'aria-label': 'Delete', title: 'Delete', onclick: del }, '×')));
 }
 
@@ -3505,14 +3513,40 @@ function wordHead(lemma, lx, tags, extra, cls = '') {
   const w = fitWord(h('div', { class: 'word say ' + cls, lang: LANG, onclick: () => speak(lemma) }, lemma));
   return [tags, w, h('div', { class: 'ipa' }, lx?.ipa ? h('span', {}, lx.ipa) : null, pos, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())), extra].filter(Boolean);
 }
-// right-hand sections, each one can be switched off in Settings → Word page
-function wordRight(lemma, lx, ctx, panel, inPanel) {
-  return [
-    wsecOn('dict') ? panel(inPanel ? 'Dictionary' : null, dictBlock(lemma, lx, ctx)) : null,
-    wsecOn('conj') ? conjBlock(lemma) : null,
-    wsecOn('phr') ? phrasesBlock(lemma, panel) : null,
-    ['sim', 'parts', 'rel', 'ety', 'mem'].some(wsecOn) ? panel(null, infoBlock(lemma, lx, ctx)) : null,
-  ].filter(Boolean);
+// word page blocks: placed left/right and ordered in Settings → Word page (settings.wlayout), each can be off (settings.wsec)
+const WBLOCKS = { ex: 'Examples', phr: 'Phrases', dict: 'Dictionary', conj: 'Conjugation', sim: 'Look-alike words', parts: 'Word parts', rel: 'Related words', ety: 'Etymology', mem: 'Memory · roots' };
+const DEF_LAYOUT = { L: ['ex', 'phr'], R: ['dict', 'conj', 'sim', 'parts', 'rel', 'ety', 'mem'] };
+const INFO_KEYS = ['sim', 'parts', 'rel', 'ety', 'mem'];
+function wordLayout() {
+  const lay = settings().wlayout || {}, seen = new Set(), out = { L: [], R: [] };
+  for (const side of ['L', 'R']) for (const k of lay[side] || []) if (WBLOCKS[k] && !seen.has(k)) { seen.add(k); out[side].push(k); }
+  for (const side of ['L', 'R']) for (const k of DEF_LAYOUT[side]) if (!seen.has(k)) { seen.add(k); out[side].push(k); }
+  return out;
+}
+const exN = () => Math.max(1, Math.min(5, settings().exN || 3));
+function wordColumn(keys, lemma, lx, ctx, panel, inPanel) {
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!wsecOn(k)) continue;
+    if (INFO_KEYS.includes(k)) {
+      // consecutive small blocks share one panel
+      const run = [k];
+      while (i + 1 < keys.length && INFO_KEYS.includes(keys[i + 1])) { i++; if (wsecOn(keys[i])) run.push(keys[i]); }
+      out.push(panel(null, infoBlock(lemma, lx, ctx, run)));
+    } else if (k === 'ex') out.push(panel('Examples', exampleBlock(lemma, ctx, exN())));
+    else if (k === 'phr') out.push(phrasesBlock(lemma, panel));
+    else if (k === 'dict') out.push(panel(inPanel ? 'Dictionary' : null, dictBlock(lemma, lx, ctx)));
+    else if (k === 'conj') out.push(conjBlock(lemma));
+  }
+  return out;
+}
+// study page / word page: headword pinned top-left, the rest of the left column and the right column scroll separately
+function wordColumns(head, lemma, lx, ctx) {
+  const lay = wordLayout();
+  return h('div', { class: 'study' },
+    h('div', { class: 'lcol' }, head, h('div', { class: 'lscroll' }, ...wordColumn(lay.L, lemma, lx, ctx, pagePanel))),
+    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, ...wordColumn(lay.R, lemma, lx, ctx, pagePanel)));
 }
 const pagePanel = (label, body) => h('div', { class: 'panel' }, label ? h('div', { class: 'lbl' }, label) : null, body);
 const lkPanel = (label, body) => h('div', { class: 'lksec' }, label ? h('div', { class: 'lbl' }, label) : null, body);
@@ -3524,24 +3558,23 @@ async function getShard(kind, w) {
   if (!shardCache.has(k)) shardCache.set(k, fetch(`data/${k}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
   return (await shardCache.get(k))[w] || null;
 }
-function infoBlock(lemma, lx, ctx) {
-  const sim = h('div', {}, '…'), parts = h('div', {}, '…'), fam = h('div', {}, '…'), ety = h('div', {}, '…');
-  const mn = h('div', { class: 'ai' });
-  const row = (k, label, body) => (wsecOn(k) ? h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, label), body) : null);
+function infoBlock(lemma, lx, ctx, keys = INFO_KEYS) {
   const T = LANGS[LANG].trio;
-  const box = h('div', { class: 'mem' }, row('sim', 'Look-alike · ' + T.map(([, ab]) => ab).join(' · '), sim), row('parts', 'Word parts', parts), row('rel', 'Related words', fam), row('ety', 'Etymology', ety), row('mem', 'Memory · roots', mn));
-  if (wsecOn('mem')) aiSlot(mn, 'mr', lemma, ctx, 'Generate');
-  const hide = (el, on) => { const r = el.closest('.memrow'); if (r) r.hidden = on; };
-  getShard('sim', lemma).then((r) => {
-    const rows = T.map(([k, ab]) => (r?.[k]?.length ? h('div', {}, h('span', { class: 'lang' }, ab), ...r[k].map((w) => h('span', { class: 'tw' }, w))) : null)).filter(Boolean);
-    sim.replaceChildren(...rows); hide(sim, !rows.length);
+  const body = {}, rows = [];
+  const label = { sim: 'Look-alike · ' + T.map(([, ab]) => ab).join(' · '), parts: 'Word parts', rel: 'Related words', ety: 'Etymology', mem: 'Memory · roots' };
+  for (const k of keys) { if (!wsecOn(k)) continue; body[k] = h('div', { class: k === 'mem' ? 'ai' : '' }, k === 'mem' ? '' : '…'); rows.push(h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, label[k]), body[k])); }
+  const box = h('div', { class: 'mem' }, ...rows);
+  if (body.mem) aiSlot(body.mem, 'mr', lemma, ctx, 'Generate');
+  const set = (k, kids, empty) => { if (!body[k]) return; body[k].replaceChildren(...kids); body[k].closest('.memrow').hidden = empty; };
+  if (body.sim) getShard('sim', lemma).then((r) => {
+    const rs = T.map(([k, ab]) => (r?.[k]?.length ? h('div', {}, h('span', { class: 'lang' }, ab), ...r[k].map((w) => h('span', { class: 'tw' }, w))) : null)).filter(Boolean);
+    set('sim', rs, !rs.length);
   });
   getWikt(lemma).then((r) => {
-    const sp = affixSplit(lemma);
-    const der = (r?.der || []).slice(0, 10);
-    parts.replaceChildren(sp ? h('div', { class: 'split' }, sp.join(' + ')) : ''); hide(parts, !sp);
-    fam.replaceChildren(der.length ? h('div', {}, der.join(' · ')) : ''); hide(fam, !der.length);
-    ety.replaceChildren(r?.et ? h('span', {}, r.et) : ''); hide(ety, !r?.et);
+    const sp = affixSplit(lemma), der = (r?.der || []).slice(0, 10);
+    set('parts', sp ? [h('div', { class: 'split' }, sp.join(' + '))] : [], !sp);
+    set('rel', der.length ? [h('div', {}, der.join(' · '))] : [], !der.length);
+    set('ety', r?.et ? [h('span', {}, r.et)] : [], !r?.et);
   });
   return box;
 }
@@ -3578,7 +3611,7 @@ const exampleTexts = (lemma) => exampleItems(lemma).then((x) => x.map((i) => i.t
 function poemRow(x, lemma) {
   return h('div', { class: 'exrow poem' },
     h('p', { class: 'sent', lang: LANG }, h('span', { class: 'say', onclick: () => speak(x.t, 'sent') }, markLemma(x.t, lemma))),
-    h('p', { class: 'extr small mute' }, '— ' + x.src));
+    x.at ? h('p', { class: 'extr small mute' }, h('button', { class: 'psrc', onclick: (ev) => openPoemView(x, ev) }, '— ' + x.src)) : h('p', { class: 'extr small mute' }, '— ' + x.src));
 }
 function exampleBlock(lemma, ctx, max = 3) {
   const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
@@ -3604,20 +3637,21 @@ function poemsChanged() { S.poemIdx = {}; }
 async function poemSources() {
   const out = [];
   for (const p of settings().poems || []) if ((p.lang || 'fr') === LANG) out.push({ kind: 'asset', id: p.id, title: p.title });
-  for (const [id, b] of S.books) if (b.poem && !b.deleted && (b.lang || 'fr') === LANG) out.push({ kind: 'book', id, title: b.title, b });
+  for (const [id, b] of S.books) if ((b.kind === 'poems' || b.poem) && !b.deleted && (b.lang || 'fr') === LANG) out.push({ kind: 'book', id, title: b.title, b });
   return out;
 }
 async function poemLines(src) {
   const lines = [];
-  const push = (text, where) => {
+  const push = (text, where, at) => {
     const ls = String(text).split(/\n+/).map((x) => x.trim()).filter(Boolean).flatMap((x) => (x.length > 140 ? sentencesOf(x) : [x]));
-    ls.forEach((l, i) => lines.push({ t: l, next: ls[i + 1] || '', src: where }));
+    ls.forEach((l, i) => lines.push({ t: l, next: ls[i + 1] || '', src: where, at }));
   };
   if (src.kind === 'asset') {
     const d = await getChapter(src.id);
     for (const p of d.items || []) for (const para of p.paras || []) push(para, p.t && p.t !== src.title ? `${p.t} · ${src.title}` : src.title);
   } else {
-    for (const c of src.b.chapters || []) { try { const ch = await getChapter(c.asset); for (const para of ch.paras || []) push(para, `${c.t} · ${src.title}`); } catch (e) { /* missing chapter */ } }
+    const cs = src.b.chapters || [];
+    for (let ci = 0; ci < cs.length; ci++) { const c = cs[ci]; try { const ch = await getChapter(c.asset); (ch.paras || []).forEach((para, pi) => push(para, cs.length > 1 ? `${c.t} · ${src.title}` : src.title, { bookId: src.id, ch: ci, pi })); } catch (e) { /* missing chapter */ } }
   }
   return lines;
 }
@@ -3646,43 +3680,233 @@ async function poemIndex() {
   return p;
 }
 async function poemHits(lemma) {
-  if (!(settings().poems || []).length && ![...S.books.values()].some((b) => b.poem && !b.deleted)) return [];
+  if (!(settings().poems || []).length && ![...S.books.values()].some((b) => (b.kind === 'poems' || b.poem) && !b.deleted)) return [];
   if (!S.forms) await loadLexicon().catch(() => {});
   const a = (await poemIndex()).get(lemma) || [];
   const out = [], used = new Set();
-  const cand = a.map((ln) => { let t = ln.t; if (t.length < 28 && ln.next) t = `${t} / ${ln.next}`; return { t, src: ln.src, poem: true }; })
+  const cand = a.map((ln) => { let t = ln.t; if (t.length < 28 && ln.next) t = `${t} / ${ln.next}`; return { t, src: ln.src, at: ln.at, line: ln.t, poem: true }; })
     .filter((x) => x.t.length <= 160).sort((x, y) => Math.abs(x.t.length - 60) - Math.abs(y.t.length - 60));
   for (const x of cand) { if (used.has(x.src)) continue; used.add(x.src); out.push(x); }
   for (const x of cand) { if (out.length >= 3) break; if (!out.includes(x)) out.push(x); }
   return out;
 }
-async function importPoems(file) {
-  toast('Reading…');
-  let items = [], title = file.name.replace(/\.[^.]+$/, '');
+// ---------- Florilège: poem collections (books with kind 'poems'; mode 'read' = slow reading + notes page, 'study' = like a book) ----------
+async function parsePoemFile(file) {
+  let title = file.name.replace(/\.[^.]+$/, ''), author = '', lang = '', chapters = [];
   if (/\.epub$/i.test(file.name)) {
     const zip = await window.JSZip.loadAsync(file);
-    const book = await parseEpub(zip, DOMParser);
-    title = book.meta?.title || title;
-    items = (book.chapters || []).map((c) => ({ t: c.title || '', paras: c.paras || [] }));
-  } else {
-    const txt = await file.text();
-    // poems separated by blank lines; a short first line followed by a blank line counts as a title
-    const blocks = txt.replace(/\r/g, '').split(/\n\s*\n+/).map((b) => b.trim()).filter(Boolean);
-    let cur = null;
-    for (const b of blocks) {
-      const single = !b.includes('\n') && b.length <= 60 && !/[.,;:!?]$/.test(b);
-      if (single || !cur) { cur = { t: single ? b : '', paras: [] }; items.push(cur); if (single) continue; }
-      cur.paras.push(b);
-    }
+    const book = await parseEpub(zip, DOMParser, { keepBr: true });
+    title = book.meta?.title || title; author = book.meta?.author || ''; lang = book.meta?.lang || '';
+    chapters = (book.chapters || []).map((c) => ({ title: c.title || title, paras: c.paras || [] }));
+    return { title, author, lang, chapters, zip, coverHref: book.meta?.coverHref };
   }
-  if (!items.some((x) => x.paras.length)) { toast('No text found'); return; }
-  const r = await putJson({ items });
-  const poems = [...(settings().poems || []), { id: r, title: title.slice(0, 80), lang: LANG }];
-  saveSettings({ poems });
+  const txt = (await file.text()).replace(/\r/g, '');
+  // poems separated by blank lines; a short line on its own before a poem is its title
+  const blocks = txt.split(/\n\s*\n+/).map((x) => x.trim()).filter(Boolean);
+  let cur = null;
+  for (const bl of blocks) {
+    const single = !bl.includes('\n') && bl.length <= 60 && !/[.,;:!?]$/.test(bl);
+    if (single || !cur) { cur = { title: single ? bl : title, paras: [] }; chapters.push(cur); if (single) continue; }
+    cur.paras.push(bl);
+  }
+  chapters = chapters.filter((c) => c.paras.length);
+  if (chapters.length > 1 && chapters.every((c) => c.title === title)) chapters = [{ title, paras: chapters.flatMap((c) => c.paras) }];
+  return { title, author, lang, chapters };
+}
+async function importPoems(files) {
+  files = [...files];
+  if (!files.length) return;
+  const st = h('p', { class: 'mute' }, '…');
+  const m = modal([h('h2', {}, 'Florilège'), st]);
+  let done = 0, last = null;
+  for (const f of files) {
+    try {
+      st.textContent = `${f.name} (${done + 1} / ${files.length})`;
+      const p = await parsePoemFile(f);
+      if (!p.chapters.length) { toast('No text in ' + f.name); continue; }
+      const L0 = LANG;
+      if (LANGS[p.lang?.slice(0, 2)] && enabledLangs().includes(p.lang.slice(0, 2))) setLang(p.lang.slice(0, 2), true);
+      last = await saveBook(p.chapters, { title: p.title, author: p.author }, { kind: 'poems', mode: 'read' }, (t) => { st.textContent = `${f.name} (${done + 1} / ${files.length}) · ${t}`; },
+        p.zip ? async () => { try { return await coverFromZip(p.zip, p.coverHref); } catch (e) { return null; } } : null);
+      if (LANG !== L0) setLang(L0, true);
+      done++;
+    } catch (e) { console.error(e); toast('Could not read ' + f.name); }
+  }
   poemsChanged();
-  toast(`${title} added`);
+  m.remove();
+  toast(`${done} collection${done === 1 ? '' : 's'} added`);
+  render();
+  return last;
+}
+// poem collections imported in Settings before the Florilège shelf existed become shelf collections
+async function migratePoems() {
+  const old = settings().poems || [];
+  if (!old.length || S.migratingPoems) return;
+  S.migratingPoems = true;
+  try {
+    const keepL = LANG;
+    for (const p of old) {
+      try {
+        const d = await getChapter(p.id);
+        const chapters = (d.items || []).map((x) => ({ title: x.t || p.title, paras: x.paras || [] })).filter((c) => c.paras.length);
+        if (!chapters.length) continue;
+        if ((p.lang || 'fr') !== LANG) setLang(p.lang || 'fr', true);
+        await saveBook(chapters, { title: p.title }, { kind: 'poems', mode: 'read' });
+      } catch (e) { console.warn('poem migration', e); }
+    }
+    if (LANG !== keepL) setLang(keepL, true);
+    saveSettings({ poems: [] });
+    poemsChanged();
+    if (S.view.name === 'home') render();
+  } finally { S.migratingPoems = false; }
+}
+function poemShelf() {
+  const fi = h('input', { type: 'file', multiple: true, accept: '.epub,.txt,.md,text/plain,application/epub+zip', style: 'display:none', onchange: (e) => { const fs = [...e.target.files]; e.target.value = ''; importPoems(fs); } });
+  const list = [...S.books.entries()].filter(([, b]) => b.kind === 'poems' && (b.lang || 'fr') === LANG).sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0));
+  return h('section', { class: 'florilege' },
+    h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:36px' },
+      h('h2', {}, 'Florilège'),
+      h('button', { onclick: () => fi.click(), disabled: !S.db || !S.assets }, '+ Import'), fi),
+    list.length ? h('div', { class: 'poems' }, list.map(([id, b]) => h('button', { class: 'pcard', onclick: () => openBook(id) },
+      b.cover ? h('span', { class: 'pcov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : h('span', { class: 'pcov blank' }, h('i', {}, (b.title || '?')[0])),
+      h('span', { class: 'pt' }, b.title), b.author ? h('span', { class: 'small mute' }, b.author) : null)))
+      : h('div', { class: 'empty' }, h('p', { class: 'mute' }, 'EPUB · TXT')));
+}
+const isPoemRead = (b) => b?.kind === 'poems' && (b.mode || 'read') === 'read';
+function poemModeSeg(id, b) {
+  const set = (mode) => { if ((b.mode || 'read') === mode) return; b.mode = mode; queueWrite(id, { mode }); render(); };
+  return h('span', { class: 'seg pmode' }, h('button', { class: isPoemRead(b) ? 'on' : '', onclick: () => set('read') }, 'Read'), h('button', { class: isPoemRead(b) ? '' : 'on', onclick: () => set('study') }, 'Study'));
+}
+function renderPoemBook(id) {
+  const b = S.books.get(id);
+  const body = h('div', { class: 'wrap pbook' },
+    h('div', { class: 'pbhead' },
+      b.cover ? h('span', { class: 'pcov big' }, h('img', { src: '_blob/' + b.cover, alt: '' })) : null,
+      h('div', {}, b.author ? h('p', { class: 'small mute', style: 'margin:0' }, b.author) : null, h('h1', {}, b.title))),
+    h('div', { class: 'booktools' },
+      h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue' : 'Open'),
+      poemModeSeg(id, b),
+      moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Move to Library', () => { b.kind = null; queueWrite(id, { kind: null }); poemsChanged(); render(); }], ['Delete', () => confirmDeleteBook(id), 'danger']])),
+    bookmarksRow(id), bookNotesRow(id),
+    h('ol', { class: 'ptoc' }, (b.chapters || []).map((c, i) => h('li', {}, h('button', { onclick: () => openReader(id, i, 0) }, h('span', {}, c.t || `${i + 1}`), b.pos?.ch === i ? h('span', { class: 'small mute' }, '·') : null)))));
+  $app.append(topBar(b.title, () => go({ name: 'home' })), body);
 }
 
+// ---------- bookmarks (books and poems): b.marks = [{ ch, pi, sp, t, at }] ----------
+const ICON_BMK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg>';
+function firstParaOnSpread(flow, v) {
+  const x0 = (v.sp || 0) * (v.step || 0);
+  for (const p of flow.querySelectorAll('p[data-p]')) if (p.offsetLeft + p.offsetWidth > x0 + 4) return p;
+  return null;
+}
+function bookmarkBtn(v, b, flowOf) {
+  const btn = iconBtn(ICON_BMK, 'Bookmark this page', () => {
+    const marks = b.marks || [];
+    const i = marks.findIndex((m) => m.ch === v.ch && m.sp === (v.sp || 0));
+    if (i >= 0) { marks.splice(i, 1); toast('Bookmark removed'); }
+    else {
+      const p = firstParaOnSpread(flowOf(), v);
+      marks.push({ ch: v.ch, sp: v.sp || 0, pi: p ? +p.dataset.p : 0, t: (p?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90), at: Date.now() });
+      toast('Bookmarked');
+    }
+    b.marks = marks; queueWrite(v.bookId, { marks });
+    sync();
+  }, { class: 'ghost icon bmk' });
+  const sync = () => btn.classList.toggle('on', (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0)));
+  v.bmkSync = sync;
+  return btn;
+}
+function bookmarksRow(id) {
+  const b = S.books.get(id), marks = (b.marks || []).slice().sort((x, y) => x.ch - y.ch || x.sp - y.sp);
+  if (!marks.length) return null;
+  return h('section', { class: 'bmrow' }, h('div', { class: 'lbl' }, 'Bookmarks'),
+    h('div', { class: 'bmlist' }, marks.map((m) => h('button', { class: 'bm', onclick: () => go({ name: 'read', bookId: id, ch: m.ch, sp: m.sp, findP: m.pi }) },
+      h('span', { class: 'small mute' }, b.chapters[m.ch]?.t || ''), h('span', { class: 'bmt' }, m.t || '…')))));
+}
+
+// ---------- Read mode for poems: the right page is blank paper for the Pencil or typing ----------
+function mountNotePage(v, b, row, stage) {
+  const ink = h('canvas', { class: 'ink' });
+  const ta = h('textarea', { class: 'pntext', 'aria-label': 'Notes', spellcheck: false });
+  const paper = h('div', { class: 'pages npage' }, ta, ink);
+  const pane = h('div', { class: 'rpane rnote' }, paper, h('div', { class: 'rfoot' }));
+  row.append(pane);
+  const key = `${v.bookId}-pn-${v.ch}`;
+  v.pnKey = key;
+  restoreInkDraft(key);
+  const W = () => paper.clientWidth || 1;
+  const step = () => W() + 64;
+  const tkey = () => `${v.ch}:${v.sp || 0}`;
+  const redraw = () => {
+    const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, ink.width, ink.height);
+    g.setTransform(dpr, 0, 0, dpr, -(v.sp || 0) * step() * dpr, 0);
+    g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+    for (const s2 of S.ink.get(key) || []) { g.lineWidth = s2[0] / 10; smoothStroke(g, s2); }
+  };
+  const show = () => {
+    if (!paper.isConnected) return;
+    v.pnStep = step();
+    const dpr = window.devicePixelRatio || 1;
+    ink.width = W() * dpr; ink.height = paper.clientHeight * dpr;
+    if (document.activeElement !== ta) ta.value = (S.pnotes?.get(v.bookId) || {})[tkey()] || '';
+    redraw();
+  };
+  let t = 0;
+  ta.addEventListener('input', () => {
+    const k = tkey(), val = ta.value;
+    (S.pnotes = S.pnotes || new Map()).set(v.bookId, { ...(S.pnotes.get(v.bookId) || {}), [k]: val });
+    clearTimeout(t); t = setTimeout(() => queueWrite('pnote-' + v.bookId, { t: { [k]: val } }), 600);
+  });
+  ta.addEventListener('blur', () => show());
+  v.noteShow = show;
+  v.refRedraw = redraw;
+  penInk(paper, ink, stage, v, () => key, () => (v.sp || 0) * step(), redraw);
+  new ResizeObserver(show).observe(paper);
+  show();
+}
+
+// ---------- tap a poem line's source on a word page: the collection opens beside it at that line ----------
+function openPoemView(x, ev) {
+  if (!x.at) return;
+  const inPanel = !!(ev?.target?.closest?.('aside.lookup'));
+  if (inPanel && LK.el?.isConnected) { const cur = LK.stack[LK.stack.length - 1]; if (cur) cur.scroll = LK.el.querySelector('.lkbody')?.scrollTop || 0; LK.stack.push({ poem: { ...x.at, line: x.line } }); }
+  else { closeLookup(); LK.stack = [{ poem: { ...x.at, line: x.line } }]; LK.side = ev && ev.clientX > innerWidth / 2 ? 'left' : 'right'; }
+  drawLookup(!inPanel);
+}
+function drawPoemPanel(ent, back) {
+  const P = ent.poem, b = S.books.get(P.bookId);
+  if (!b) { popLookup(); return; }
+  const panel = LK.el?.isConnected ? LK.el : h('aside', {});
+  panel.className = `lookup poemview ${LK.side}`;
+  panel.dataset.l = '';
+  const text = h('div', { class: 'pvtext', lang: b.lang || LANG }, h('p', { class: 'mute' }, '…'));
+  const sel = h('select', { class: 'pvsel', 'aria-label': 'Poem' }, (b.chapters || []).map((c, i) => { const o = h('option', { value: i }, c.t || `${i + 1}`); if (i === P.ch) o.selected = true; return o; }));
+  const prev = LK.stack.length > 1 ? LK.stack[LK.stack.length - 2] : null;
+  const body = h('div', { class: 'lkbody lkable' },
+    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: closeLookup }, '×'),
+    h('div', { class: 'tags' }, prev ? h('button', { class: 'ghost lkback small', onclick: popLookup }, '‹ ' + (prev.lemma || b.title)) : null, h('span', { class: 'small mute' }, b.author || '')),
+    h('h2', { class: 'pvtitle' }, b.title), sel, text);
+  const load = async (ci, focus) => {
+    text.replaceChildren(h('p', { class: 'mute' }, '…'));
+    try {
+      const ch = await getChapter(b.chapters[ci].asset);
+      let hit = null;
+      text.replaceChildren(...(ch.paras || []).map((para, pi) => {
+        const pe = h('p', { 'data-p': pi }, para);
+        if (focus && pi === P.pi) { hit = pe; if (P.line && para.includes(P.line)) { const i = para.indexOf(P.line); pe.replaceChildren(para.slice(0, i), h('mark', {}, P.line), para.slice(i + P.line.length)); } else pe.classList.add('pvhit'); }
+        return pe;
+      }));
+      if (hit) requestAnimationFrame(() => { body.scrollTop = Math.max(0, hit.offsetTop - body.clientHeight / 3); });
+    } catch (e) { text.replaceChildren(h('p', { class: 'err' }, 'Not on this device yet')); }
+  };
+  sel.onchange = () => { P.ch = +sel.value; P.pi = -1; load(P.ch, false); body.scrollTop = 0; };
+  panel.replaceChildren(body, h('div', { class: 'actions one lkact1' }, h('button', { class: 'primary', onclick: () => { closeLookup(); go({ name: 'read', bookId: P.bookId, ch: P.ch, sp: 0, findP: P.pi >= 0 ? P.pi : null }); } }, 'Open')));
+  if (!panel.isConnected) document.body.append(panel);
+  LK.el = panel;
+  load(P.ch, P.pi >= 0);
+  if (back && ent.scroll) requestAnimationFrame(() => { body.scrollTop = ent.scroll; });
+}
 // ---------- word panel: opens on the side away from what you pressed; words inside it can be looked up again ----------
 const LK = { stack: [], side: 'right', el: null, down: null, swallow: 0 };
 function lookupWord(lemma, o = {}) {
@@ -3712,6 +3936,7 @@ function openLookup(lemma, el) {
 }
 function drawLookup(fresh, back) {
   const ent = LK.stack[LK.stack.length - 1]; if (!ent) return;
+  if (ent.poem) return drawPoemPanel(ent, back);
   const lemma = ent.lemma, v = S.view;
   const e = (v.name === 'read' && v.chData?.words?.[lemma]) || {}, lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
   const lv = e.lv || lx.lv || S.words.get(lemma)?.lv;
@@ -3722,7 +3947,8 @@ function drawLookup(fresh, back) {
     refreshUndo();
     popLookup();
   };
-  const prev = LK.stack.length > 1 ? LK.stack[LK.stack.length - 2].lemma : null;
+  const pe = LK.stack.length > 1 ? LK.stack[LK.stack.length - 2] : null;
+  const prev = pe ? (pe.lemma || S.books.get(pe.poem?.bookId)?.title || '…') : null;
   const tags = h('div', { class: 'tags' },
     prev ? h('button', { class: 'ghost lkback small', onclick: popLookup, 'aria-label': 'Back to ' + prev }, '‹ ' + prev) : null,
     lv ? h('span', { class: `pill lv hdr lv${lv[0]}` }, lv + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'),
@@ -3733,8 +3959,7 @@ function drawLookup(fresh, back) {
   const body = h('div', { class: 'lkbody lkable' },
     h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: closeLookup }, '×'),
     ...wordHead(lemma, lx, tags, null, 'lkw'),
-    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx)),
-    ...wordRight(lemma, lx, ctx, lkPanel, true));
+    ...(() => { const lay = wordLayout(); return wordColumn([...lay.L, ...lay.R], lemma, lx, ctx, lkPanel, true); })());
   panel.replaceChildren(body, h('div', { class: 'actions lkact' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => act('L') }, 'STUDY')));
   if (!panel.isConnected) document.body.append(panel);
   else if (!back) { panel.classList.remove('swap'); void panel.offsetWidth; panel.classList.add('swap'); }
@@ -3849,4 +4074,58 @@ function openSearch() {
   const m = modal([inp, list]);
   m.classList.add('srmodal');
   setTimeout(() => inp.focus(), 30);
+}
+
+// ---------- Settings → Word page: a tiny sketch of the page; drag blocks between the columns, tap the switch to hide ----------
+function layoutEditor() {
+  const box = h('div', { class: 'lyed' });
+  const draw = () => {
+    const lay = wordLayout();
+    const chip = (k) => {
+      const on = wsecOn(k);
+      const tg = h('input', { type: 'checkbox', class: 'sw', 'aria-label': 'Show ' + WBLOCKS[k] });
+      tg.checked = on;
+      tg.addEventListener('change', () => { const cur = { ...(settings().wsec || {}), [k]: tg.checked }; const patch = { wsec: cur }; if (k === 'mem') patch.memHints = tg.checked; saveSettings(patch); draw(); });
+      const c = h('div', { class: 'lychip' + (on ? '' : ' off'), 'data-k': k }, h('span', { class: 'lygrip' }, '⋮⋮'), h('span', { class: 'lyname' }, WBLOCKS[k]), tg);
+      c.addEventListener('pointerdown', (e) => { if (e.target === tg) return; drag(e, c, k); });
+      return c;
+    };
+    const col = (side) => h('div', { class: 'lycol', 'data-side': side },
+      side === 'L' ? h('div', { class: 'lyhead' }, h('span', {}, 'A1 · NEW'), h('b', {}, 'mot'), h('i')) : null,
+      ...lay[side].map(chip));
+    box.replaceChildren(h('div', { class: 'lyframe' }, col('L'), col('R')));
+  };
+  const drag = (e, c, k) => {
+    e.preventDefault();
+    const r0 = c.getBoundingClientRect(), dx = e.clientX - r0.left, dy = e.clientY - r0.top;
+    const slot = h('div', { class: 'lyslot' });
+    let moved = false;
+    const start = () => { moved = true; c.after(slot); c.classList.add('drag'); c.style.width = r0.width + 'px'; document.body.append(c); };
+    const place = (x, y) => {
+      const cols = [...box.querySelectorAll('.lycol')];
+      const col = cols.find((cc) => { const b = cc.getBoundingClientRect(); return x >= b.left && x <= b.right; }) || cols[x < cols[1].getBoundingClientRect().left ? 0 : 1];
+      cols.forEach((cc) => cc.classList.toggle('over', cc === col));
+      const chips = [...col.querySelectorAll('.lychip')];
+      const before = chips.find((ch) => { const b = ch.getBoundingClientRect(); return y < b.top + b.height / 2; });
+      if (before) before.before(slot); else col.append(slot);
+    };
+    const mv = (ev) => {
+      if (!moved) { if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 6) return; start(); }
+      c.style.left = ev.clientX - dx + 'px'; c.style.top = ev.clientY - dy + 'px';
+      place(ev.clientX, ev.clientY);
+    };
+    const up = () => {
+      removeEventListener('pointermove', mv); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      if (!moved) return;
+      slot.replaceWith(c); c.classList.remove('drag'); c.style.cssText = '';
+      const L = [...box.querySelectorAll('.lycol[data-side=L] .lychip')].map((x) => x.dataset.k);
+      const R = [...box.querySelectorAll('.lycol[data-side=R] .lychip')].map((x) => x.dataset.k);
+      saveSettings({ wlayout: { L, R } });
+      draw();
+    };
+    addEventListener('pointermove', mv); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+  draw();
+  const reset = h('button', { class: 'small', style: 'margin-top:10px', onclick: () => { saveSettings({ wlayout: null }); draw(); } }, 'Reset layout');
+  return h('div', {}, box, reset);
 }
