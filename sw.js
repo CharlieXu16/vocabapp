@@ -1,6 +1,6 @@
 // Service worker: works offline, serves chapter files/covers at _blob/<id> from IndexedDB.
-const VERSION = 'v40';
-const SHELL = `shell-${VERSION}`, DATA = 'data-v1', RUNTIME = 'runtime-v1';
+const VERSION = 'v41';
+const SHELL = `shell-${VERSION}`, DATA = 'data-v2', RUNTIME = 'runtime-v1';
 const SHELL_FILES = ['./', 'index.html', 'app.js', 'core.js', 'platform.js', 'config.js', 'lib/jszip.min.js', 'lib/anthropic.mjs', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -8,7 +8,7 @@ self.addEventListener('install', (e) => {
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k.startsWith('shell-') && k !== SHELL) await caches.delete(k);
+    for (const k of await caches.keys()) if ((k.startsWith('shell-') && k !== SHELL) || (k.startsWith('data-') && k !== DATA)) await caches.delete(k);
     await self.clients.claim();
   })());
 });

@@ -510,6 +510,54 @@ button.stat.go:hover b{text-decoration:underline;text-decoration-thickness:1px;t
 .sphead{display:flex;gap:8px;align-items:center;margin-bottom:8px}
 .sptitle{flex:1;font:600 15px var(--bd);border:0;border-bottom:1px solid var(--line);background:transparent;color:inherit;padding:4px 0;outline:none}
 @media (max-width:700px){.spbody{grid-template-columns:1fr}.spside{display:none}}
+
+/* v41: word panel on either side, nested lookups, long-press words */
+.word.fit{white-space:nowrap;overflow:hidden;overflow-wrap:normal;text-overflow:clip;flex-shrink:0;padding-bottom:.08em}
+.lookup.left{left:0;right:auto;border-radius:0 12px 12px 0;box-shadow:8px 0 40px rgba(0,0,0,.16);animation:lkinl .2s ease}
+@keyframes lkinl{from{transform:translateX(-30px);opacity:0}to{transform:none;opacity:1}}
+.lookup.swap .lkbody{animation:lkswap .18s ease}
+@keyframes lkswap{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.lookup .lkbody>.tags{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.lkback{border:0;background:transparent;color:var(--mute);padding:2px 6px 2px 0;min-height:0;font:600 12px var(--bd)}
+.lkpress{position:fixed;background:rgba(10,10,10,.12);border-radius:3px;pointer-events:none;z-index:60}
+html.dark .lkpress,.th-night .lkpress{background:rgba(255,255,255,.18)}
+html.touchdev .lkable{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+html.touchdev .lkable input,html.touchdev .lkable textarea{-webkit-user-select:text;user-select:text}
+.poss{color:var(--mute)}
+.exrow.poem .sent{font-style:italic}
+.exai{margin-left:auto;flex:none;min-height:0;padding:0 6px;color:var(--mute);font-size:15px;line-height:1.6;opacity:.6}
+.exai:hover{opacity:1}
+.phrs{display:grid;gap:14px}
+.phr .phh{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+.phr .phh b{font:600 16px/1.4 Literata,Georgia,serif;cursor:pointer}
+.phex{font:400 15px/1.55 Literata,Georgia,'Noto Serif SC',serif;margin:4px 0 0}
+.phex mark{background:var(--fill);color:var(--onink);padding:0 3px}
+.phr .extr{margin:2px 0 0}
+/* conjugation: singular left (je tu il), plural right (nous vous ils) */
+.cgrid:not(.en){grid-auto-flow:column;grid-template-rows:repeat(3,auto)}
+/* top-bar search */
+.modal.srmodal{align-items:flex-start;padding-top:12vh}
+.srmodal .sheet{max-width:520px;padding:16px}
+.srmodal input.search{width:100%;font-size:18px}
+.srlist{display:flex;flex-direction:column;margin-top:8px}
+.srrow{display:flex;align-items:center;gap:10px;justify-content:flex-start;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;color:var(--ink);padding:10px 4px;min-height:0}
+.srrow b{font:600 17px var(--bd)}
+.srgl{margin-left:auto;max-width:50%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* settings: sections as tabs */
+.setpage{max-width:960px}
+.setgrid{display:grid;grid-template-columns:180px minmax(0,1fr);gap:32px;align-items:start}
+.setnav{position:sticky;top:12px;display:flex;flex-direction:column;gap:2px}
+.setnav button{justify-content:flex-start;text-align:left;border:0;background:transparent;color:var(--mute);padding:9px 12px;border-radius:8px;min-height:0;font:600 14px var(--bd)}
+.setnav button.on{background:var(--soft);color:var(--ink)}
+.setbody>.setsec:first-child{margin-top:0}
+@media(max-width:760px){.setgrid{grid-template-columns:1fr;gap:16px}.setnav{position:static;flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:4px;border-bottom:1px solid var(--line)}.setnav button{white-space:nowrap;padding:8px 10px}}
+.snap{display:flex;flex-direction:column;gap:4px;min-width:200px}
+.snap input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:2px;background:var(--soft2);margin:10px 0 2px}
+.snap input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--fill);border:0;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.snap input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:var(--fill);border:0}
+.snap .ticks{display:flex;justify-content:space-between;font:600 11px var(--bd);color:var(--mute)}
+.snap .ticks span.on{color:var(--ink)}
+.poemrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
 </style>
 
 </head>

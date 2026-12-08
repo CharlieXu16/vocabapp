@@ -95,7 +95,7 @@ const DICT_LINKS = [
   ['larousse', 'Larousse', (w) => 'https://www.larousse.fr/dictionnaires/francais/' + encodeURIComponent(w)],
   ['robert', 'Le Robert', (w) => 'https://dictionnaire.lerobert.com/definition/' + encodeURIComponent(w)],
 ];
-const DEFAULT_SETTINGS = { dictLinks: ['wikt', 'larousse'], dictOrder: ['fr', 'en', 'zh'], dictSeq: ['wikt', 'larousse', 'robert', 'littre', 'acad'], enzh: true, autoFr: true, helpLang: 'fr', autoSpeak: true, minCount: 1, voice: '', ttsVoice: '', ttsRate: 0.95, autoSpeakEx: false, dictLinks2: true, langs: { fr: true, it: false, en: false }, newPerDay: 20, revPerDay: 100, memHints: true };
+const DEFAULT_SETTINGS = { dictLinks: ['wikt', 'larousse'], dictOrder: ['fr', 'en', 'zh'], dictSeq: ['wikt', 'larousse', 'robert', 'littre', 'acad'], enzh: true, autoFr: true, helpLang: 'fr', autoSpeak: true, minCount: 1, voice: '', ttsVoice: '', ttsRate: 0.95, autoSpeakEx: false, dictLinks2: true, langs: { fr: true, it: false, en: false }, newPerDay: 20, revPerDay: 100, memHints: true, poemN: 2 };
 const settings = () => {
   const st = { ...DEFAULT_SETTINGS, ...(S.profile.settings || {}) };
   if (!S.profile.settings?.dictLinks2) { st.dictLinks = ['wikt', 'larousse']; st.dictSeq = DEFAULT_SETTINGS.dictSeq; st.dictLinks2 = true; }
@@ -479,42 +479,56 @@ function audioTest(out) {
     } catch (e) { out.textContent = info.join(' · ') + ' · device voice error: ' + (e.message || e); }
   }
 }
-function speak(text) {
+// kind 'word' or 'sent': each has its own source in Settings → Audio (AI voice or the device's own voice)
+function audioSrc(kind) {
+  const st = settings();
+  if (!S.tts) return 'device';
+  const v = kind === 'sent' ? st.sentAudio : st.wordAudio;
+  return v || (st.ttsVoice === 'device' ? 'device' : 'ai');
+}
+function speak(text, kind = 'word') {
   const st = settings();
   const list = (Array.isArray(text) ? text : [text]).filter(Boolean).map((x) => String(x).slice(0, 1000));
-  if (!list.length) return;
-  if (S.tts && st.ttsVoice !== 'device') {
+  if (!list.length) return Promise.resolve();
+  if (audioSrc(kind) === 'ai') {
     try { speechSynthesis.cancel(); } catch (e) {}
+    const voice = st.ttsVoice && st.ttsVoice !== 'device' ? st.ttsVoice : '';
     const opts = { language: LANG, rate: st.ttsRate || 0.95 };
-    if (st.ttsVoice) opts.voice = st.ttsVoice;
-    const arg = list.length === 1 ? list[0] : list.map((t) => ({ text: t, language: LANG, ...(st.ttsVoice ? { voice: st.ttsVoice } : {}) }));
+    if (voice) opts.voice = voice;
+    const arg = list.length === 1 ? list[0] : list.map((t) => ({ text: t, language: LANG, ...(voice ? { voice } : {}) }));
     const t0 = Date.now();
     clearTimeout(S.ttsWatch);
     S.ttsWatch = setTimeout(() => {
       if ((S.ttsStarted || 0) >= t0) return;
       toast(`AI voice silent (${S.ttsState || 'no state'}${S.ttsReason ? ', ' + S.ttsReason : ''}); using device voice`);
       try { S.tts.stop(); } catch (e) { /* ignore */ }
-      deviceSpeak(text);
+      deviceSpeak(list);
     }, 6000);
-    S.tts.speak(arg, opts).then(() => clearTimeout(S.ttsWatch)).catch((e) => {
+    return S.tts.speak(arg, opts).then(() => clearTimeout(S.ttsWatch)).catch((e) => {
       clearTimeout(S.ttsWatch);
       const code = e?.code || e?.name || 'error';
       if (code === 'viewer_stopped' || code === 'replaced' || code === 'aborted') return;
       if (code === 'not_granted') S.tts = null;
-      deviceSpeak(text, code);
+      return deviceSpeak(list, code);
     });
-    return;
   }
-  deviceSpeak(text);
+  return deviceSpeak(list);
+}
+// word first, then sentences, each with its own source
+async function speakSeq(word, sents) {
+  if (word) await speak(word, 'word');
+  if (sents?.length) await speak(sents, 'sent');
 }
 let speechWarned = false;
 function deviceSpeak(text, why) {
   audioUnlock();
   const list = (Array.isArray(text) ? text : [text]).filter(Boolean);
-  if (typeof speechSynthesis === 'undefined') { if (!speechWarned) { speechWarned = true; toast('Audio unavailable here' + (why ? ` (${why})` : '')); } return; }
+  if (typeof speechSynthesis === 'undefined') { if (!speechWarned) { speechWarned = true; toast('Audio unavailable here' + (why ? ` (${why})` : '')); } return Promise.resolve(); }
   try { if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel(); } catch (e) {}
-  for (const t of list) deviceSpeak1(t);
-  if (why && !speechWarned) { speechWarned = true; toast(`Claude voice failed (${why}); using device voice`); }
+  let last = Promise.resolve();
+  for (const t of list) last = deviceSpeak1(t);
+  if (why && !speechWarned) { speechWarned = true; toast(`AI voice failed (${why}); using device voice`); }
+  return last;
 }
 function bestVoice() {
   const want = settings().voice; const pick = want && (voices.find((x) => x.voiceURI === want) || voices.find((x) => x.name === want));
@@ -524,15 +538,19 @@ function bestVoice() {
   return voices.slice().sort((a, b) => score(b) - score(a))[0];
 }
 function deviceSpeak1(text) {
-  try {
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = LANGS[LANG].bcp;
-    const v = bestVoice();
-    if (v) { u.voice = v; u.lang = v.lang; }
-    u.rate = settings().ttsRate || 0.95;
-    u.onerror = (ev) => { if (!speechWarned && ev.error !== 'interrupted' && ev.error !== 'canceled') { speechWarned = true; toast('Audio: ' + ev.error); } };
-    speechSynthesis.speak(u);
-  } catch (e) { /* no speech here */ }
+  return new Promise((res) => {
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = LANGS[LANG].bcp;
+      const v = bestVoice();
+      if (v) { u.voice = v; u.lang = v.lang; }
+      u.rate = settings().ttsRate || 0.95;
+      const t = setTimeout(res, 4000 + text.length * 120);
+      u.onend = () => { clearTimeout(t); res(); };
+      u.onerror = (ev) => { clearTimeout(t); res(); if (!speechWarned && ev.error !== 'interrupted' && ev.error !== 'canceled') { speechWarned = true; toast('Audio: ' + ev.error); } };
+      speechSynthesis.speak(u);
+    } catch (e) { res(); }
+  });
 }
 
 // ---------- UI pieces ----------
@@ -552,7 +570,8 @@ function topBar(title, back, extra, withUndo) {
     back ? h('button', { class: 'ghost icon', onclick: () => goBack(back), 'aria-label': 'Back' }, '‹') : null,
     h('div', { class: 'title' }, title),
     extra || null, undo,
-    S.view.name === 'home' ? gearBtn() : null);
+    searchBtn(),
+    S.view.name !== 'settings' ? gearBtn() : null);
 }
 const ICON_UNDO = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
 const ICON_PREV = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>';
@@ -571,7 +590,7 @@ function modal(content) {
 function go(view) { if (S.readAloud && view.name !== 'read') S.readAloud.stop(); else if (S.readAloud && view.ch !== S.view.ch) S.readAloud.stop(true);
   return go0(view);
 }
-function go0(view) { if (view.name !== 'read') document.querySelectorAll('aside.lookup').forEach((x) => x.remove()); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
+function go0(view) { closeLookup(); if (S.view.name === 'read' && !view._inkOk && pendingInk().length) { askInk().then(() => go({ ...view, _inkOk: true })); return; } const timed = (n) => n === 'study' || n === 'review' || n === 'read'; if (timed(S.view.name) && !timed(view.name)) { stopTick(); flushTime(); } if (timed(view.name) && !timed(S.view.name)) startTick(); S.view = view; render(); window.scrollTo(0, 0); }
 let softTimer;
 function softRender() { if (['study', 'review', 'words', 'read'].includes(S.view.name)) return; clearTimeout(softTimer); softTimer = setTimeout(render, 300); }
 
@@ -965,7 +984,7 @@ function renderBook(id) {
   const list = h('div', {});
   body.append(bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('button', { class: 'primary', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'),
-    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
+    moreMenu([['Rename', () => renameBook(id)], ['Edit chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], [b.poem ? 'Stop using as poems' : 'Use as poems', () => { b.poem = !b.poem; queueWrite(id, { poem: b.poem }); poemsChanged(); toast(b.poem ? 'Poem lines will appear in examples' : 'Removed from poems'); }], ['Delete book', () => confirmDeleteBook(id), 'danger']])), list);
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -1088,14 +1107,12 @@ function renderStudy() {
   const sentence = e.ex[0] || '';
 
   // head: word, ipa, pills
-  const head = h('div', { class: 'panel head' },
+  const head = h('div', { class: 'panel head' }, ...wordHead(lemma, lx,
     h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' },
       h('span', { class: `pill lv hdr lv${e.g}` }, (e.lv || 'Off-list') + (lx.est ? ' EST' : '')),
       st === 'L' ? h('span', { class: 'pill' }, 'Seen') : h('span', { class: 'pill' }, 'NEW'),
       h('span', { class: 'pill' }, `${e.c}× chapter · ${v.counts[lemma] || e.c}× book`)),
-    h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
-    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())),
-    h('div', { class: 'small mute', style: 'margin-top:8px' }, 'Forms: ' + Object.keys(e.f).join(', ')));
+    h('div', { class: 'small mute', style: 'margin-top:8px' }, 'Forms: ' + Object.keys(e.f).join(', '))));
 
   // sentences
   const forms = Object.keys(e.f);
@@ -1111,16 +1128,15 @@ function renderStudy() {
 
   // dictionaries
   const ctx = { sentence, pos: lx.p?.[0] || e.pos, level: e.lv };
-  const dictPanel = h('div', { class: 'panel' }, dictBlock(lemma, lx, ctx));
-  const helpPanel = h('div', { class: 'panel' }, infoBlock(lemma, lx, { ...ctx, helpLang: settings().helpLang }));
 
   const actions = h('div', { class: 'actions dock split' },
     h('button', { onclick: () => answer('S') }, 'SURE'),
     h('button', { class: 'primary', onclick: () => answer('L') }, 'STUDY'));
 
+  wrap.classList.add('lkable');
   wrap.append(h('div', { class: 'study' },
     h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, sentPanel),
-    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, dictPanel, conjBlock(lemma), helpPanel)), actions);
+    h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, ...wordRight(lemma, lx, { ...ctx, helpLang: settings().helpLang }, pagePanel))), actions);
 
   setTimeout(() => autoPlay(lemma), 150);
   // warm the next word's French definition
@@ -1143,11 +1159,12 @@ function aiSlot(body, kind, lemma, ctx, btnLabel) {
     else body.replaceChildren(h('button', { class: 'small', onclick: () => fillAI(body, kind, lemma, ctx) }, btnLabel));
   });
 }
+const autoExN = () => { const st = settings(); return st.autoExN ?? (st.autoSpeakEx ? 1 : 0); };
 function autoPlay(lemma) {
-  const st = settings();
-  if (!st.autoSpeak && !st.autoSpeakEx) return;
-  if (!st.autoSpeakEx) return speak(lemma);
-  getExamples(lemma).then((ex) => { const first = ex?.[0]?.[0]; speak(st.autoSpeak ? [lemma, first] : [first]); });
+  const st = settings(), n = autoExN();
+  if (!st.autoSpeak && !n) return;
+  if (!n) return speak(lemma);
+  exampleTexts(lemma).then((ex) => speakSeq(st.autoSpeak ? lemma : null, ex.slice(0, n)));
 }
 // ---------- example sentences (Tatoeba, prebuilt shards in data/fr/ex) ----------
 const exCache = new Map();
@@ -1168,22 +1185,8 @@ function markLemma(s, lemma) {
 }
 function exampleRow(fr, en, zh, lemma) {
   return h('div', { class: 'exrow' },
-    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr), 'aria-label': 'Play sentence' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(fr) }, markLemma(fr, lemma))),
+    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(fr, 'sent'), 'aria-label': 'Play sentence' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(fr, 'sent') }, markLemma(fr, lemma))),
     (() => { const st = settings(); const t = [st.exEn !== false ? en : '', st.exZh !== false ? zh : ''].filter(Boolean); return t.length ? h('p', { class: 'extr small mute' }, t.join('  ·  ')) : null; })());
-}
-function exampleBlock(lemma, ctx, max = 3) {
-  const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
-  (async () => {
-    const ex = await getExamples(lemma);
-    if (ex?.length) { box.replaceChildren(...ex.slice(0, max).map(([fr, en, zh]) => exampleRow(fr, en, zh, lemma))); return; }
-    const r = await getWikt(lemma);
-    if (r?.ex && r.ex.length <= 140) { box.replaceChildren(exampleRow(r.ex, '', '', lemma)); return; }
-    const cached = (await aiGet(lemma))?.ex;
-    const fromAI = (t) => { const [fr, en] = t.split(/\n+/).map((x) => x.trim()); box.replaceChildren(exampleRow(fr || t, en || '', '', lemma)); };
-    if (cached) return fromAI(cached);
-    box.replaceChildren(h('button', { class: 'small', onclick: async () => { box.replaceChildren(h('span', { class: 'mute' }, '…')); try { fromAI(await askAI('ex', lemma, ctx)); } catch (e) { box.replaceChildren(h('span', { class: 'err small' }, 'AI unavailable.')); } } }, 'Generate example'));
-  })();
-  return box;
 }
 // ---------- irregular verb conjugation (data/fr/conj.json) ----------
 let conjP = null;
@@ -1319,27 +1322,6 @@ function dictBlock(lemma, lx, ctx) {
   const links = showEn || showZh ? h('div', { class: 'links' }, showEn ? tog('EN', enBody) : null, showZh ? tog('ZH', zhBody, openZh) : null) : null;
   return h('div', {}, tabs, box, links, enBody, zhBody);
 }
-function infoBlock(lemma, lx, ctx) {
-  const tri = h('div', {}, '…'), parts = h('div', {}, '…'), fam = h('div', {}, '…'), ety = h('div', {}, '…');
-  const mn = h('div', { class: 'ai' });
-  const row = (label, body) => h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, label), body);
-  const memOn = settings().memHints !== false;
-  const T = LANGS[LANG].trio;
-  const box = h('div', { class: 'mem' }, row(T.map(([k]) => LANG_NAMES[k]).join(' · '), tri), row('Word parts', parts), row('Related words', fam), row('Etymology', ety), memOn ? row('Memory · roots', mn) : null);
-  if (memOn) aiSlot(mn, 'mr', lemma, ctx, 'Generate');
-  getWikt(lemma).then((r) => {
-    const word = (w) => h('span', { class: 'tw' }, w);
-    const vals = (k) => (k === 'en' && !r?.en?.length ? (lx.en?.[0]?.[1] ? [lx.en[0][1].split(/[;,]/)[0].trim()] : []) : r?.[k] || []);
-    tri.replaceChildren(...T.map(([k, ab]) => { const v = vals(k); return h('div', {}, h('span', { class: 'lang' }, ab), ...(v.length ? v.slice(0, 3).map(word) : [h('span', { class: 'mute' }, '—')])); }));
-    const sp = affixSplit(lemma);
-    const der = (r?.der || []).slice(0, 10);
-    parts.replaceChildren(sp ? h('div', { class: 'split' }, sp.join(' + ')) : h('span', { class: 'mute' }, '—'));
-    parts.closest('.memrow').hidden = !sp;
-    fam.replaceChildren(der.length ? h('div', {}, der.join(' · ')) : h('span', { class: 'mute' }, '—'));
-    ety.replaceChildren(r?.et ? h('span', {}, r.et) : h('span', { class: 'mute' }, '—'));
-  });
-  return box;
-}
 function showAI(body, kind, text) {
   body.classList.remove('mute');
   if (kind !== 'm4') { body.textContent = text; body.style.whiteSpace = kind === 'mr' ? 'pre-line' : ''; return; }
@@ -1386,7 +1368,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.closest?.('input,select,textarea') || document.querySelector('.modal') || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  const bar = (S.view.name === 'read' ? document.querySelector('aside.lookup .lkact') : null) || (S.view.name === 'word' ? document.querySelector('.actions.dock.split') : null);
+  const bar = document.querySelector('aside.lookup .lkact') || (S.view.name === 'word' ? document.querySelector('.actions.dock.split') : null);
   if (!bar) return;
   const b = bar.querySelectorAll('button')[e.key === 'ArrowLeft' ? 0 : 1];
   if (!b) return;
@@ -1581,11 +1563,37 @@ function renderSettings() {
         h('button', { onclick: async () => { try { ta.value = await navigator.clipboard.readText(); } catch (e) { msg.textContent = 'Paste into the box instead'; ta.focus(); } } }, 'Paste'),
         h('button', { class: 'primary', onclick: () => run(ta.value) }, 'Restore'))]);
     } }, 'Restore'))) : null;
-  const wrap = h('div', { class: 'wrap setpage' },
-    h('h1', {}, 'Settings'),
-    accountSec,
-    sec('Languages', ...langRows),
-    sec('Appearance',
+  // --- word page: which sections, examples, poems ---
+  const segPick = (key, opts, cur) => h('span', { class: 'seg', style: 'min-width:180px' }, opts.map(([val, t]) => h('button', { class: cur === val ? 'on' : '', onclick: (e) => { saveSettings({ [key]: val }); e.currentTarget.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === e.currentTarget)); } }, t)));
+  const snap = (key, max, cur, labels) => {
+    const r = h('input', { type: 'range', min: 0, max, step: 1, value: cur });
+    const ticks = h('div', { class: 'ticks' }, labels.map((t, i) => h('span', { class: i === +cur ? 'on' : '' }, t)));
+    r.addEventListener('input', () => { [...ticks.children].forEach((x, i) => x.classList.toggle('on', i === +r.value)); });
+    r.addEventListener('change', () => saveSettings({ [key]: +r.value }));
+    return h('span', { class: 'snap' }, r, ticks);
+  };
+  const wsec = { ...(st.wsec || {}) };
+  const secRows = WSECS.map(([k, name]) => row(name, sw(wsecOn(k), (x) => { const cur = { ...(settings().wsec || {}), [k]: x }; const patch = { wsec: cur }; if (k === 'mem') patch.memHints = x; saveSettings(patch); })));
+  const poemList = h('div', {});
+  const drawPoems = () => {
+    const ps = settings().poems || [], bs = [...S.books.entries()].filter(([, b]) => b.poem && !b.deleted);
+    poemList.replaceChildren(...ps.map((x, i) => h('div', { class: 'poemrow' }, h('span', {}, x.title, h('span', { class: 'small mute', style: 'margin-left:10px' }, LANGS[x.lang || 'fr']?.native || '')),
+      h('button', { onclick: () => confirmBox(`Remove ${x.title}?`, () => { const cur = (settings().poems || []).filter((_, j) => j !== i); saveSettings({ poems: cur }); poemsChanged(); drawPoems(); }) }, 'Remove'))),
+      ...bs.map(([id, b]) => h('div', { class: 'poemrow' }, h('span', {}, b.title, h('span', { class: 'small mute', style: 'margin-left:10px' }, 'Book')),
+        h('button', { onclick: () => { b.poem = false; queueWrite(id, { poem: false }); poemsChanged(); drawPoems(); } }, 'Remove'))));
+    if (!ps.length && !bs.length) poemList.append(h('div', { class: 'setrow' }, h('span', { class: 'mute' }, '—')));
+  };
+  drawPoems();
+  const poemFile = h('input', { type: 'file', accept: '.epub,.txt,.md,text/plain,application/epub+zip', style: 'display:none', onchange: async () => { const f = poemFile.files[0]; poemFile.value = ''; if (!f) return; try { await importPoems(f); drawPoems(); } catch (e) { toast('Could not read ' + f.name); } } });
+  const TABS = [['general', 'General'], ['word', 'Word page'], ['audio', 'Audio'], ['dicts', 'Dictionaries'], ['ai', 'AI'], ['data', 'Account & data']];
+  const tab = TABS.some(([k]) => k === v.tab) ? v.tab : 'general';
+  const PANES = {
+    general: () => [
+      sec('Languages', ...langRows),
+      sec('Appearance',
+      row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
+      row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
+
       (() => {
         const f = st.zhFont;
         const fi = h('input', { type: 'file', accept: '.ttf,.otf,.woff,.woff2,font/*', style: 'display:none', onchange: async () => {
@@ -1597,22 +1605,35 @@ function renderSettings() {
         return h('div', { class: 'setrow' }, h('span', {}, 'Chinese font', h('span', { class: 'mute small', style: 'margin-left:10px' }, f?.name || 'Noto Serif SC')),
           h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => fi.click() }, f ? 'Replace' : 'Upload'), f ? h('button', { onclick: () => { saveSettings({ zhFont: null }); S.zhFontId = null; toast('Using Noto Serif SC after reload'); render(); } }, 'Remove') : null));
       })(),
-      row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
-      row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })())),
-    sec('Learning',
+      ),
+      sec('Learning',
       row('Reviews per day', stepper('revPerDay', 10, 0, 500)),
-      row('Word lists include', stepper('minCount', 1, 1, 10, (x) => `≥ ${x}×`))),
-    sec('Audio',
-      row('Auto-play word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
-      row('Auto-play example', sw(st.autoSpeakEx, (x) => saveSettings({ autoSpeakEx: x }))),
-      row('Voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); render(); } }, [...(S.tts ? ttsVoices() : []), ['device', 'Device voice']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice || (S.tts ? '' : 'device')) === val) o.selected = true; return o; })); return s2; })()),
-      S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'search', rows: 2, placeholder: 'Calm teacher, standard accent…', style: 'width:100%;font:13px/1.4 Raleway,sans-serif', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'Voice style'), i); })() : null,
+      row('Word lists include', stepper('minCount', 1, 1, 10, (x) => `≥ ${x}×`)))],
+    word: () => [
+      sec('Sections', ...secRows),
+      sec('Examples',
+        row('Poem lines', snap('poemN', 3, Math.min(3, st.poemN ?? 2), ['0', '1', '2', '3'])),
+        row('English translation', sw(st.exEn !== false, (x) => saveSettings({ exEn: x }))),
+        row('Chinese translation', sw(st.exZh !== false, (x) => saveSettings({ exZh: x })))),
+      sec('Poems', poemList, h('div', { class: 'setrow' }, h('span', {}, 'Add a collection', h('span', { class: 'small mute', style: 'margin-left:10px' }, 'EPUB · TXT')), h('span', {}, poemFile, h('button', { onclick: () => poemFile.click() }, 'Import'))))],
+    audio: () => [
+      sec('Source',
+        S.tts ? row('Words', segPick('wordAudio', [['ai', 'AI voice'], ['device', 'Device voice']], audioSrc('word'))) : row('Words', h('span', { class: 'small mute' }, 'Device voice')),
+        S.tts ? row('Sentences', segPick('sentAudio', [['ai', 'AI voice'], ['device', 'Device voice']], audioSrc('sent'))) : row('Sentences', h('span', { class: 'small mute' }, 'Device voice'))),
+      sec('Auto-play',
+        row('Word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
+        row('Example sentences', snap('autoExN', 3, autoExN(), ['0', '1', '2', 'All']))),
+      sec('Voices',
+        S.tts ? row('AI voice', (() => { const s2 = h('select', { onchange: () => { saveSettings({ ttsVoice: s2.value }); } }, ttsVoices().map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.ttsVoice && st.ttsVoice !== 'device' ? st.ttsVoice : '') === val) o.selected = true; return o; })); return s2; })()) : null,
+        S.tts?.provider === 'openai' ? (() => { const i = h('textarea', { class: 'search', rows: 2, placeholder: 'Calm teacher, standard accent…', style: 'width:100%;font:13px/1.4 Raleway,sans-serif', onchange: () => { try { if (i.value.trim()) localStorage.setItem('ttsStyle', i.value.trim()); else localStorage.removeItem('ttsStyle'); } catch (e) { /* ignore */ } } }); try { i.value = localStorage.getItem('ttsStyle') || ''; } catch (e) { /* ignore */ } return h('div', { class: 'setrow', style: 'flex-direction:column;align-items:stretch;gap:8px' }, h('span', {}, 'AI voice style'), i); })() : null,
+        voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
       row('Speed', stepper('ttsRate', 0.05, 0.7, 1.5, (x) => `${Math.round((x || 0.95) * 100)}%`)),
-      (st.ttsVoice === 'device' || !S.tts) && voices.length ? row('Device voice', (() => { const s2 = h('select', { onchange: () => saveSettings({ voice: s2.value }) }, [['', 'Auto'], ...voices.map((x) => [x.voiceURI || x.name, x.name + (/premium/i.test(x.name + x.voiceURI) ? ' · Premium' : /enhanced/i.test(x.name + x.voiceURI) ? ' · Enhanced' : '') + ' · ' + x.lang])].map(([val, t]) => { const o = h('option', { value: val }, t); if (st.voice === val) o.selected = true; return o; })); return s2; })()) : null,
-      (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })()),
-    sec('AI',
+      (() => { const out = h('div', { class: 'small mute diag' }); return h('div', {}, h('div', { class: 'setrow' }, h('span', {}, 'Test'), h('button', { onclick: () => audioTest(out) }, waveIcon())), out); })())],
+    dicts: () => [
+      ...enabledLangs().map(dictSection),
+      sec('Other dictionaries', row('English dictionary', sw((st.dictEn ?? st.enzh) !== false, (x) => saveSettings({ dictEn: x }))), row('Chinese dictionary', sw((st.dictZh ?? st.enzh) !== false, (x) => saveSettings({ dictZh: x }))))],
+    ai: () => [sec('AI',
       ...aiRows,
-      row('Memory hints', sw(st.memHints !== false, (x) => saveSettings({ memHints: x }))),
       (() => {
         const ta = h('textarea', { class: 'ctext', rows: 7, style: 'font-size:13px' });
         ta.value = st.mrPrompt || mrDefault();
@@ -1630,11 +1651,14 @@ function renderSettings() {
           h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('span', {}, 'Translate prompt'), h('button', { onclick: () => { ta.value = TR_PROMPT; saveSettings({ trPrompt: null }); toast('Prompt reset'); } }, 'Reset')),
           ta);
       })(),
-      row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })())),
-    ...enabledLangs().map(dictSection),
-    sec('Dictionaries', row('English dictionary', sw((st.dictEn ?? st.enzh) !== false, (x) => saveSettings({ dictEn: x }))), row('Chinese dictionary', sw((st.dictZh ?? st.enzh) !== false, (x) => saveSettings({ dictZh: x })))),
-    sec('Example translations', row('English', sw(st.exEn !== false, (x) => saveSettings({ exEn: x }))), row('Chinese', sw(st.exZh !== false, (x) => saveSettings({ exZh: x })))),
-    sec('Data', fullRow, h('div', { class: 'setrow' }, h('span', {}, 'Words only'), h('span', { style: 'display:flex;gap:8px' }, expBtn, impBtn))));
+      row('Hint language', (() => { const s2 = h('select', { onchange: () => saveSettings({ helpLang: s2.value }) }, [['fr', 'Word’s language'], ['zh', '中文']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.helpLang === 'zh' ? 'zh' : 'fr') === val) o.selected = true; return o; })); return s2; })()))],
+    data: () => [accountSec, sec('Backup', fullRow, h('div', { class: 'setrow' }, h('span', {}, 'Words only'), h('span', { style: 'display:flex;gap:8px' }, expBtn, impBtn)))],
+  };
+  const wrap = h('div', { class: 'wrap setpage' },
+    h('h1', {}, 'Settings'),
+    h('div', { class: 'setgrid' },
+      h('nav', { class: 'setnav' }, TABS.map(([k, t]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { v.tab = k; render(); } }, t))),
+      h('div', { class: 'setbody' }, ...PANES[tab]().filter(Boolean))));
   $app.append(wrap);
 }
 
@@ -1642,6 +1666,7 @@ function renderSettings() {
 (async () => {
   try { await initDb(); } catch (e) { console.error(e); S.dbError = 'Connection failed: ' + (e.message || e); }
   applyTheme();
+  document.documentElement.classList.toggle('touchdev', !!TOUCH_DEV);
   const cl = settings().cur;
   if (cl && cl !== LANG && enabledLangs().includes(cl)) setLang(cl, true);
   S.ready = true;
@@ -1710,15 +1735,15 @@ function renderReview() {
   const head = h('div', { class: 'rvhead' },
     h('div', {},
       h('div', { class: 'tags' }, e.lv ? h('span', { class: `pill lv hdr lv${e.lv[0]}` }, e.lv) : null),
-      h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
+      fitWord(h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma)),
       h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon()))),
     h('button', { class: 'suresm', onclick: reviewSure }, 'SURE'));
-  const card = h('div', { class: 'panel rvcard' }, head);
+  const card = h('div', { class: 'panel rvcard lkable' }, head);
   wrap.append(card);
   if (!v.shown) {
     wrap.append(h('div', { class: 'actions one dock' }, h('button', { class: 'primary', onclick: () => { v.shown = true; render(); } }, 'SHOW')));
   } else {
-    card.append(exampleBlock(lemma, { pos: lx.p?.[0], level: e.lv }, 2));
+    card.append(exampleBlock(lemma, { pos: lx.p?.[0], level: e.lv }, 3));
     const def = h('div', { class: 'frdef' }, '…');
     card.append(def);
     getWikt(lemma).then((r) => {
@@ -1835,15 +1860,13 @@ function renderWordPage() {
   const lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
   const lv = lx.lv || S.words.get(lemma)?.lv;
   const ctx = { pos: lx.p?.[0], level: lv };
-  const head = h('div', { class: 'panel head' },
-    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv hdr lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW')),
-    h('div', { class: 'word say', lang: LANG, onclick: () => speak(lemma) }, lemma),
-    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())));
+  const head = h('div', { class: 'panel head' }, ...wordHead(lemma, lx,
+    h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px' }, h('span', { class: `pill lv hdr lv${(lv || 'X')[0]}` }, lv || 'Off-list'), h('span', { class: 'pill' }, st === 'S' ? 'Sure' : st === 'L' ? 'Studying' : 'NEW'))));
   const set = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`); refreshUndo(); render(); };
-  const wrap = h('div', { class: 'wrap fixed', style: 'padding-top:16px' },
+  const wrap = h('div', { class: 'wrap fixed lkable', style: 'padding-top:16px' },
     h('div', { class: 'study' },
       h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, head, h('div', { class: 'panel' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx))),
-      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, h('div', { class: 'panel' }, dictBlock(lemma, lx, ctx)), conjBlock(lemma), h('div', { class: 'panel' }, infoBlock(lemma, lx, ctx)))),
+      h('div', { style: 'display:flex;flex-direction:column;gap:16px' }, ...wordRight(lemma, lx, ctx, pagePanel))),
     h('div', { class: 'actions dock split' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => set('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => set('L') }, 'STUDY')));
   $app.append(wrap);
   fitFixed(wrap);
@@ -2926,7 +2949,7 @@ function startReadAloud(v, pages, flow, draw) {
     if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
   };
   const lines = (from, n) => sents.slice(from, from + n).map((s2, k) => ({ text: s2.t, id: String(from + k), language: LANG, ...(voice ? { voice } : {}), rate }));
-  const useClaude = () => S.tts && settings().ttsVoice !== 'device' && !ra.device;
+  const useClaude = () => audioSrc('sent') === 'ai' && !ra.device;
   const play = (from) => {
     const g = ++ra.gen;
     ra.i = from; ra.paused = false; draw();
@@ -3009,7 +3032,7 @@ function readerAfterUndo(u) {
   const flow = document.querySelector('.flow'); if (!flow) return;
   for (const c of u.changes) paintWords(flow, c.lemma);
   refreshUndo();
-  const lk = document.querySelector('.lookup'); if (lk && lk.dataset.l) openLookup(lk.dataset.l);
+  if (LK.el?.isConnected) drawLookup(false, true);
 }
 function readerSettings(anchor) {
   document.querySelector('.rpop')?.remove();
@@ -3038,30 +3061,6 @@ function sentenceAround(el) {
   let at = 0;
   for (const s2 of sentencesOf(para)) { const i = para.indexOf(s2, at); if (i <= o && o < i + s2.length) return s2; at = i + s2.length; }
   return '';
-}
-function openLookup(lemma, el) {
-  document.querySelector('.lookup')?.remove();
-  const v = S.view;
-  if (el) v.lkSent = sentenceAround(el);
-  const e = v.chData?.words?.[lemma] || {}, lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
-  const ctx = { sentence: v.lkSent || '', pos: lx.p?.[0] || e.pos, level: e.lv, helpLang: settings().helpLang };
-  const act = (s2) => { setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`, { [lemma]: v.lkSent }); paintWords(document.querySelector('.flow'), lemma); refreshUndo(); panel.remove(); };
-  const panel = h('aside', { class: `lookup th-${rbg()}`, 'data-l': lemma },
-    h('div', { class: 'lkbody' },
-    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: () => panel.remove() }, '×'),
-    h('div', { class: 'tags' }, e.lv || lx.lv ? h('span', { class: `pill lv hdr lv${(e.lv || lx.lv)[0]}` }, (e.lv || lx.lv) + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'), h('span', { class: 'pill' }, st === 'L' ? 'Seen' : st === 'S' ? 'Sure' : 'NEW')),
-    h('div', { class: 'word lkw' }, lemma),
-    h('div', { class: 'ipa' }, lx.ipa ? h('span', {}, lx.ipa) : null, lx.p?.[0] ? h('span', { class: 'small' }, lx.p[0].toLowerCase()) : null, h('button', { class: 'spk', 'aria-label': 'Play word', onclick: () => speak(lemma) }, waveIcon())),
-    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx, 2)),
-    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Dictionary'), dictBlock(lemma, lx, ctx)),
-    conjBlock(lemma),
-    h('div', { class: 'lksec' }, infoBlock(lemma, lx, ctx))),
-    h('div', { class: 'actions lkact' }, h('button', { onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary', onclick: () => act('L') }, 'STUDY')));
-  document.body.append(panel);
-  if (!el?.dataset?.auto) autoPlay(lemma);
-  const off = (e) => { if (!document.body.contains(panel)) return cleanup(); if (e.type === 'keydown' ? e.key === 'Escape' : !panel.contains(e.target) && !e.target.closest?.('.w,.selpop,.modal')) { panel.remove(); cleanup(); } };
-  const cleanup = () => { document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', off); };
-  setTimeout(() => { document.addEventListener('pointerdown', off, true); document.addEventListener('keydown', off); }, 0);
 }
 function selOffsets(range) {
   const pos = (node, off) => {
@@ -3476,4 +3475,392 @@ async function renderNames() {
   }
   tb.append(body);
   wrap.replaceChildren(side, h('div', { class: 'nmain' }, tb));
+}
+
+// ---------- word pieces shared by the study page, the word page and the word panel ----------
+const WSECS = [['dict', 'Dictionary'], ['conj', 'Conjugation'], ['phr', 'Phrases'], ['sim', 'Look-alike words'], ['parts', 'Word parts'], ['rel', 'Related words'], ['ety', 'Etymology'], ['mem', 'Memory · roots']];
+const wsecOn = (k) => { const st = settings(); if (k === 'mem' && st.memHints === false) return false; return (st.wsec || {})[k] !== false; };
+function posNames(lx, r) {
+  const out = [];
+  const add = (x) => { x = String(x || '').toLowerCase().replace(/\s+\d+$/, '').replace(/\s+commun$/, '').trim(); if (x && !out.includes(x)) out.push(x); };
+  if (r?.d?.length) r.d.forEach(([p]) => add(p)); else (lx?.p || []).forEach(add);
+  return out;
+}
+// the headword always stays on one line: long words get a smaller size
+function fitWord(el) {
+  el.classList.add('fit');
+  const fit = () => {
+    if (!el.isConnected) return;
+    el.style.fontSize = '';
+    let fs = parseFloat(getComputedStyle(el).fontSize) || 40, n = 0;
+    while (el.scrollWidth > el.clientWidth + 1 && fs > 14 && n++ < 60) { fs = Math.max(14, fs * 0.94); el.style.fontSize = fs + 'px'; }
+  };
+  requestAnimationFrame(fit);
+  try { let w0 = -1; new ResizeObserver(() => { const w = el.clientWidth; if (w !== w0) { w0 = w; fit(); } }).observe(el); } catch (e) { /* old browser */ }
+  document.fonts?.ready?.then(fit);
+  return el;
+}
+function wordHead(lemma, lx, tags, extra, cls = '') {
+  const pos = h('span', { class: 'small poss' }, posNames(lx).join(' · '));
+  getWikt(lemma).then((r) => { const p = posNames(lx, r); if (p.length) pos.textContent = p.join(' · '); });
+  const w = fitWord(h('div', { class: 'word say ' + cls, lang: LANG, onclick: () => speak(lemma) }, lemma));
+  return [tags, w, h('div', { class: 'ipa' }, lx?.ipa ? h('span', {}, lx.ipa) : null, pos, h('button', { class: 'spk', onclick: () => speak(lemma), 'aria-label': 'Play word' }, waveIcon())), extra].filter(Boolean);
+}
+// right-hand sections, each one can be switched off in Settings → Word page
+function wordRight(lemma, lx, ctx, panel, inPanel) {
+  return [
+    wsecOn('dict') ? panel(inPanel ? 'Dictionary' : null, dictBlock(lemma, lx, ctx)) : null,
+    wsecOn('conj') ? conjBlock(lemma) : null,
+    wsecOn('phr') ? phrasesBlock(lemma, panel) : null,
+    ['sim', 'parts', 'rel', 'ety', 'mem'].some(wsecOn) ? panel(null, infoBlock(lemma, lx, ctx)) : null,
+  ].filter(Boolean);
+}
+const pagePanel = (label, body) => h('div', { class: 'panel' }, label ? h('div', { class: 'lbl' }, label) : null, body);
+const lkPanel = (label, body) => h('div', { class: 'lksec' }, label ? h('div', { class: 'lbl' }, label) : null, body);
+
+// prebuilt shards: similar-looking words (sim) and common phrases (phr)
+const shardCache = new Map();
+async function getShard(kind, w) {
+  const k = `${LANG}/${kind}/${wiktShard(w)}`;
+  if (!shardCache.has(k)) shardCache.set(k, fetch(`data/${k}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+  return (await shardCache.get(k))[w] || null;
+}
+function infoBlock(lemma, lx, ctx) {
+  const sim = h('div', {}, '…'), parts = h('div', {}, '…'), fam = h('div', {}, '…'), ety = h('div', {}, '…');
+  const mn = h('div', { class: 'ai' });
+  const row = (k, label, body) => (wsecOn(k) ? h('div', { class: 'memrow' }, h('span', { class: 'lbl' }, label), body) : null);
+  const T = LANGS[LANG].trio;
+  const box = h('div', { class: 'mem' }, row('sim', 'Look-alike · ' + T.map(([, ab]) => ab).join(' · '), sim), row('parts', 'Word parts', parts), row('rel', 'Related words', fam), row('ety', 'Etymology', ety), row('mem', 'Memory · roots', mn));
+  if (wsecOn('mem')) aiSlot(mn, 'mr', lemma, ctx, 'Generate');
+  const hide = (el, on) => { const r = el.closest('.memrow'); if (r) r.hidden = on; };
+  getShard('sim', lemma).then((r) => {
+    const rows = T.map(([k, ab]) => (r?.[k]?.length ? h('div', {}, h('span', { class: 'lang' }, ab), ...r[k].map((w) => h('span', { class: 'tw' }, w))) : null)).filter(Boolean);
+    sim.replaceChildren(...rows); hide(sim, !rows.length);
+  });
+  getWikt(lemma).then((r) => {
+    const sp = affixSplit(lemma);
+    const der = (r?.der || []).slice(0, 10);
+    parts.replaceChildren(sp ? h('div', { class: 'split' }, sp.join(' + ')) : ''); hide(parts, !sp);
+    fam.replaceChildren(der.length ? h('div', {}, der.join(' · ')) : ''); hide(fam, !der.length);
+    ety.replaceChildren(r?.et ? h('span', {}, r.et) : ''); hide(ety, !r?.et);
+  });
+  return box;
+}
+function phrasesBlock(lemma, panel) {
+  const list = h('div', { class: 'phrs' });
+  const el = panel('Phrases', list);
+  el.hidden = true;
+  getShard('phr', lemma).then((rows) => {
+    if (!rows?.length) return;
+    el.hidden = false;
+    const st = settings();
+    list.replaceChildren(...rows.slice(0, 5).map(([p, g, ex]) => h('div', { class: 'phr' },
+      h('div', { class: 'phh' }, h('b', { lang: LANG, class: 'say', onclick: () => speak(p, 'sent') }, p), g ? h('span', { class: 'small mute' }, g) : null),
+      ex ? h('p', { class: 'phex', lang: LANG }, h('span', { class: 'say', onclick: () => speak(ex[0], 'sent') }, markPhrase(ex[0], p))) : null,
+      ex && (ex[1] || ex[2]) ? h('p', { class: 'extr small mute' }, [st.exEn !== false ? ex[1] : '', st.exZh !== false ? ex[2] : ''].filter(Boolean).join('  ·  ')) : null)));
+  });
+  return el;
+}
+function markPhrase(s, p) {
+  const i = s.toLowerCase().replace(/’/g, "'").indexOf(p.toLowerCase().replace(/’/g, "'"));
+  return i < 0 ? [s] : [s.slice(0, i), h('mark', {}, s.slice(i, i + p.length)), s.slice(i + p.length)];
+}
+
+// ---------- examples: poems first (if any), then short Tatoeba sentences ----------
+async function exampleItems(lemma, max = 3) {
+  const out = [];
+  const pn = Math.min(settings().poemN ?? 2, max);
+  if (pn > 0) { try { for (const x of (await poemHits(lemma)).slice(0, pn)) out.push(x); } catch (e) { /* no poems */ } }
+  for (const [t, en, zh] of (await getExamples(lemma)) || []) { if (out.length >= max) break; out.push({ t, en, zh }); }
+  if (!out.length) { const r = await getWikt(lemma); if (r?.ex && r.ex.length <= 140) out.push({ t: r.ex }); }
+  return out;
+}
+const exampleTexts = (lemma) => exampleItems(lemma).then((x) => x.map((i) => i.t));
+function poemRow(x, lemma) {
+  return h('div', { class: 'exrow poem' },
+    h('p', { class: 'sent', lang: LANG }, h('button', { class: 'spk', onclick: () => speak(x.t, 'sent'), 'aria-label': 'Play line' }, waveIcon()), h('span', { class: 'say', onclick: () => speak(x.t, 'sent') }, markLemma(x.t, lemma))),
+    h('p', { class: 'extr small mute' }, '— ' + x.src));
+}
+function exampleBlock(lemma, ctx, max = 3) {
+  const box = h('div', { class: 'exbox' }, h('span', { class: 'mute' }, '…'));
+  const L = LANG;
+  const aiEx = async (avoid) => {
+    if (!S.sample) throw new Error('AI unavailable');
+    const base = aiPrompts(lemma, ctx).ex;
+    const r = await S.sample(base + (avoid ? `\n${avoid}` : ''), { modelTier: 'quick' });
+    const [t, tr] = (r.text || '').trim().split(/\n+/).map((x) => x.trim());
+    return { t: t || '', tr: tr || '' };
+  };
+  const tatRow = (x) => {
+    const row = exampleRow(x.t, x.en || '', x.zh || '', lemma);
+    const btn = h('button', { class: 'ghost icon exai', 'aria-label': 'Replace with an AI example', title: 'New example (AI)', onclick: async () => {
+      btn.disabled = true; btn.textContent = '…';
+      try { const n = await aiEx(`Not this sentence: ${x.t}`); if (L !== LANG || !n.t) throw new Error('empty'); row.replaceWith(exampleRow(n.t, LANG === 'en' ? '' : n.tr, LANG === 'en' ? n.tr : '', lemma)); }
+      catch (e) { btn.disabled = false; btn.textContent = '↻'; toast('AI unavailable'); }
+    } }, '↻');
+    row.querySelector('.sent')?.append(btn);
+    return row;
+  };
+  (async () => {
+    const items = await exampleItems(lemma, max);
+    if (items.length) { box.replaceChildren(...items.map((x) => (x.poem ? poemRow(x, lemma) : tatRow(x)))); return; }
+    const cached = (await aiGet(lemma))?.ex;
+    const fromAI = (t) => { const [fr, en] = t.split(/\n+/).map((x) => x.trim()); box.replaceChildren(exampleRow(fr || t, en || '', '', lemma)); };
+    if (cached) return fromAI(cached);
+    box.replaceChildren(h('button', { class: 'small', onclick: async () => { box.replaceChildren(h('span', { class: 'mute' }, '…')); try { fromAI(await askAI('ex', lemma, ctx)); } catch (e) { box.replaceChildren(h('span', { class: 'err small' }, 'AI unavailable.')); } } }, 'Generate example'));
+  })();
+  return box;
+}
+
+// ---------- poems: collections imported in Settings, or books marked "Use as poems" ----------
+// settings.poems = [{ id (asset), title, lang }]; book.poem = true. Index per language: lemma → lines.
+function poemsChanged() { S.poemIdx = {}; }
+async function poemSources() {
+  const out = [];
+  for (const p of settings().poems || []) if ((p.lang || 'fr') === LANG) out.push({ kind: 'asset', id: p.id, title: p.title });
+  for (const [id, b] of S.books) if (b.poem && !b.deleted && (b.lang || 'fr') === LANG) out.push({ kind: 'book', id, title: b.title, b });
+  return out;
+}
+async function poemLines(src) {
+  const lines = [];
+  const push = (text, where) => {
+    const ls = String(text).split(/\n+/).map((x) => x.trim()).filter(Boolean).flatMap((x) => (x.length > 140 ? sentencesOf(x) : [x]));
+    ls.forEach((l, i) => lines.push({ t: l, next: ls[i + 1] || '', src: where }));
+  };
+  if (src.kind === 'asset') {
+    const d = await getChapter(src.id);
+    for (const p of d.items || []) for (const para of p.paras || []) push(para, p.t && p.t !== src.title ? `${p.t} · ${src.title}` : src.title);
+  } else {
+    for (const c of src.b.chapters || []) { try { const ch = await getChapter(c.asset); for (const para of ch.paras || []) push(para, `${c.t} · ${src.title}`); } catch (e) { /* missing chapter */ } }
+  }
+  return lines;
+}
+async function poemIndex() {
+  S.poemIdx = S.poemIdx || {};
+  if (S.poemIdx[LANG]) return S.poemIdx[LANG];
+  const L = LANG;
+  const p = (async () => {
+    const idx = new Map();
+    for (const src of await poemSources()) {
+      let lines; try { lines = await poemLines(src); } catch (e) { continue; }
+      for (const ln of lines) {
+        const seen = new Set();
+        for (const w of wordsOf(ln.t, L)) {
+          const hit = S.forms ? lookup(w.t, S.forms) : null;
+          const lem = hit?.lemma || w.t.toLowerCase().replace(/’/g, "'");
+          if (seen.has(lem)) continue; seen.add(lem);
+          let a = idx.get(lem); if (!a) idx.set(lem, a = []);
+          if (a.length < 40) a.push(ln);
+        }
+      }
+    }
+    return idx;
+  })();
+  S.poemIdx[L] = p;
+  return p;
+}
+async function poemHits(lemma) {
+  if (!(settings().poems || []).length && ![...S.books.values()].some((b) => b.poem && !b.deleted)) return [];
+  if (!S.forms) await loadLexicon().catch(() => {});
+  const a = (await poemIndex()).get(lemma) || [];
+  const out = [], used = new Set();
+  const cand = a.map((ln) => { let t = ln.t; if (t.length < 28 && ln.next) t = `${t} / ${ln.next}`; return { t, src: ln.src, poem: true }; })
+    .filter((x) => x.t.length <= 160).sort((x, y) => Math.abs(x.t.length - 60) - Math.abs(y.t.length - 60));
+  for (const x of cand) { if (used.has(x.src)) continue; used.add(x.src); out.push(x); }
+  for (const x of cand) { if (out.length >= 3) break; if (!out.includes(x)) out.push(x); }
+  return out;
+}
+async function importPoems(file) {
+  toast('Reading…');
+  let items = [], title = file.name.replace(/\.[^.]+$/, '');
+  if (/\.epub$/i.test(file.name)) {
+    const zip = await window.JSZip.loadAsync(file);
+    const book = await parseEpub(zip, DOMParser);
+    title = book.meta?.title || title;
+    items = (book.chapters || []).map((c) => ({ t: c.title || '', paras: c.paras || [] }));
+  } else {
+    const txt = await file.text();
+    // poems separated by blank lines; a short first line followed by a blank line counts as a title
+    const blocks = txt.replace(/\r/g, '').split(/\n\s*\n+/).map((b) => b.trim()).filter(Boolean);
+    let cur = null;
+    for (const b of blocks) {
+      const single = !b.includes('\n') && b.length <= 60 && !/[.,;:!?]$/.test(b);
+      if (single || !cur) { cur = { t: single ? b : '', paras: [] }; items.push(cur); if (single) continue; }
+      cur.paras.push(b);
+    }
+  }
+  if (!items.some((x) => x.paras.length)) { toast('No text found'); return; }
+  const r = await putJson({ items });
+  const poems = [...(settings().poems || []), { id: r, title: title.slice(0, 80), lang: LANG }];
+  saveSettings({ poems });
+  poemsChanged();
+  toast(`${title} added`);
+}
+
+// ---------- word panel: opens on the side away from what you pressed; words inside it can be looked up again ----------
+const LK = { stack: [], side: 'right', el: null, down: null, swallow: 0 };
+function lookupWord(lemma, o = {}) {
+  if (!lemma) return;
+  const inPanel = !!(o.fromPanel && LK.el?.isConnected);
+  const ent = { lemma, sent: o.sent || '', auto: o.auto };
+  if (inPanel) {
+    const cur = LK.stack[LK.stack.length - 1];
+    if (cur?.lemma === lemma) return;
+    if (cur) cur.scroll = LK.el.querySelector('.lkbody')?.scrollTop || 0;
+    LK.stack.push(ent);
+  } else {
+    closeLookup();
+    LK.stack = [ent];
+    LK.side = o.x != null && o.x > innerWidth / 2 ? 'left' : 'right';
+  }
+  drawLookup(!inPanel);
+}
+function closeLookup() { document.querySelectorAll('aside.lookup').forEach((x) => x.remove()); LK.el = null; LK.stack = []; }
+function popLookup() { if (LK.stack.length > 1) { LK.stack.pop(); drawLookup(false, true); } else closeLookup(); }
+function openLookup(lemma, el) {
+  const v = S.view;
+  let sent = '';
+  if (el && v.name === 'read' && el.closest?.('p[data-p]')) { sent = sentenceAround(el); v.lkSent = sent; }
+  const r = el?.getBoundingClientRect?.();
+  lookupWord(lemma, { sent, x: r ? r.left + r.width / 2 : undefined, fromPanel: !!(el && LK.el?.contains(el)), auto: el?.dataset?.auto });
+}
+function drawLookup(fresh, back) {
+  const ent = LK.stack[LK.stack.length - 1]; if (!ent) return;
+  const lemma = ent.lemma, v = S.view;
+  const e = (v.name === 'read' && v.chData?.words?.[lemma]) || {}, lx = S.lex?.[lemma] || {}, st = S.words.get(lemma)?.s;
+  const lv = e.lv || lx.lv || S.words.get(lemma)?.lv;
+  const ctx = { sentence: ent.sent || '', pos: lx.p?.[0] || e.pos, level: lv, helpLang: settings().helpLang };
+  const act = (s2) => {
+    setStatus([lemma], s2, `${lemma} → ${s2 === 'S' ? 'Sure' : 'Studying'}`, ent.sent ? { [lemma]: ent.sent } : undefined);
+    if (S.view.name === 'read') { const f = document.querySelector('.flow'); if (f) paintWords(f, lemma); }
+    refreshUndo();
+    popLookup();
+  };
+  const prev = LK.stack.length > 1 ? LK.stack[LK.stack.length - 2].lemma : null;
+  const tags = h('div', { class: 'tags' },
+    prev ? h('button', { class: 'ghost lkback small', onclick: popLookup, 'aria-label': 'Back to ' + prev }, '‹ ' + prev) : null,
+    lv ? h('span', { class: `pill lv hdr lv${lv[0]}` }, lv + (lx.est ? ' EST' : '')) : h('span', { class: 'pill' }, 'Off-list'),
+    h('span', { class: 'pill' }, st === 'L' ? 'Studying' : st === 'S' ? 'Sure' : 'NEW'));
+  const panel = LK.el?.isConnected ? LK.el : h('aside', {});
+  panel.className = `lookup ${LK.side}` + (v.name === 'read' ? ` th-${rbg()}` : '');
+  panel.dataset.l = lemma;
+  const body = h('div', { class: 'lkbody lkable' },
+    h('button', { class: 'ghost icon lkx', 'aria-label': 'Close', onclick: closeLookup }, '×'),
+    ...wordHead(lemma, lx, tags, null, 'lkw'),
+    h('div', { class: 'lksec' }, h('div', { class: 'lbl' }, 'Examples'), exampleBlock(lemma, ctx)),
+    ...wordRight(lemma, lx, ctx, lkPanel, true));
+  panel.replaceChildren(body, h('div', { class: 'actions lkact' }, h('button', { class: st === 'S' ? 'cur' : '', onclick: () => act('S') }, 'SURE'), h('button', { class: 'primary' + (st === 'L' ? ' cur' : ''), onclick: () => act('L') }, 'STUDY')));
+  if (!panel.isConnected) document.body.append(panel);
+  else if (!back) { panel.classList.remove('swap'); void panel.offsetWidth; panel.classList.add('swap'); }
+  LK.el = panel;
+  if (back) requestAnimationFrame(() => { body.scrollTop = ent.scroll || 0; });
+  if (!back && !ent.auto) autoPlay(lemma);
+}
+// a short tap outside the panel goes back one word (or closes it); that tap does nothing else
+document.addEventListener('pointerdown', (e) => {
+  if (!LK.el?.isConnected || e.target.closest?.('aside.lookup,.selpop,.modal,.toast,.cshand,.top,.moremenu,.notepop')) { LK.down = null; return; }
+  LK.down = { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId, pen: e.pointerType === 'pen', word: e.pointerType === 'mouse' && !!e.target.closest?.('.w[data-l]') };
+}, true);
+document.addEventListener('pointerup', (e) => {
+  const d = LK.down; LK.down = null;
+  if (!d || d.id !== e.pointerId || !LK.el?.isConnected || d.word || d.pen) return;
+  if (Date.now() - d.t > 280 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;
+  LK.swallow = Date.now();
+  popLookup();
+}, true);
+document.addEventListener('click', (e) => { if (Date.now() - LK.swallow < 350 && !e.target.closest?.('aside.lookup')) { e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && LK.el?.isConnected && !document.querySelector('.modal')) closeLookup(); });
+
+// ---------- hold 0.3 s on any word in the study page, word page, review card or panel → word panel ----------
+const LP = { t: 0, start: null, ov: null };
+function wordAtPoint(x, y) {
+  let el = document.elementFromPoint(x, y);
+  const rx = /[\p{L}\p{M}][\p{L}\p{M}'’-]*/gu;
+  for (let up = 0; el && up < 2; up++, el = el.parentElement) {
+    const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const s = n.nodeValue; let m; rx.lastIndex = 0;
+      while ((m = rx.exec(s))) {
+        const r = document.createRange(); r.setStart(n, m.index); r.setEnd(n, m.index + m[0].length);
+        for (const b of r.getClientRects()) if (x >= b.left - 2 && x <= b.right + 2 && y >= b.top - 2 && y <= b.bottom + 2) return { text: m[0], rect: b, node: n };
+      }
+    }
+  }
+  return null;
+}
+function lemmaOf(text) {
+  const toks = wordsOf(text, LANG).filter((t) => !/['’]$/.test(t.t));
+  const t = toks.length ? toks[toks.length - 1].t : text;
+  const hit = S.forms ? lookup(t, S.forms) : null;
+  return hit?.lemma || t.toLowerCase().replace(/’/g, "'").replace(/^-+|-+$/g, '');
+}
+function sentenceOfNode(n) {
+  const blk = n.parentElement?.closest('p,li,.sent,div');
+  const t = (blk?.textContent || '').trim();
+  return t.length <= 300 ? t : '';
+}
+document.addEventListener('pointerdown', (e) => {
+  if (e.button > 0) return;
+  const host = e.target.closest?.('.lkable'); if (!host) return;
+  if (e.target.closest('button,input,textarea,select,a,.word,.tabs,.ctabs,[contenteditable]')) return;
+  clearTimeout(LP.t); LP.ov?.remove();
+  LP.start = { x: e.clientX, y: e.clientY, id: e.pointerId, fromPanel: !!e.target.closest('aside.lookup') };
+  LP.t = setTimeout(() => {
+    const st = LP.start; if (!st) return;
+    const w = wordAtPoint(st.x, st.y); if (!w) { LP.start = null; return; }
+    st.w = w; st.live = true;
+    LP.ov = h('div', { class: 'lkpress', style: `left:${w.rect.left - 3}px;top:${w.rect.top - 1}px;width:${w.rect.width + 6}px;height:${w.rect.height + 2}px` });
+    document.body.append(LP.ov);
+  }, 300);
+}, true);
+document.addEventListener('pointermove', (e) => {
+  const st = LP.start; if (!st || st.id !== e.pointerId) return;
+  if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) { clearTimeout(LP.t); LP.start = null; LP.ov?.remove(); LP.ov = null; }
+}, true);
+const lpEnd = (e) => {
+  const st = LP.start; if (!st || st.id !== e.pointerId) return;
+  clearTimeout(LP.t); LP.start = null; LP.ov?.remove(); LP.ov = null;
+  if (!st.live || e.type !== 'pointerup') return;
+  LK.swallow = Date.now();
+  lookupWord(lemmaOf(st.w.text), { x: st.x, fromPanel: st.fromPanel, sent: sentenceOfNode(st.w.node) });
+};
+document.addEventListener('pointerup', lpEnd, true);
+document.addEventListener('pointercancel', lpEnd, true);
+document.addEventListener('contextmenu', (e) => { if (TOUCH_DEV && e.target.closest?.('.lkable')) e.preventDefault(); });
+document.addEventListener('dblclick', (e) => {
+  if (!e.target.closest?.('.lkable') || e.target.closest('button,input,textarea,select,a,.word')) return;
+  const w = wordAtPoint(e.clientX, e.clientY); if (!w) return;
+  try { getSelection().removeAllRanges(); } catch (_) { /* ignore */ }
+  lookupWord(lemmaOf(w.text), { x: e.clientX, fromPanel: !!e.target.closest('aside.lookup'), sent: sentenceOfNode(w.node) });
+});
+
+// ---------- look up any word (top bar) ----------
+const ICON_SEARCH = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>';
+function searchBtn() { return iconBtn(ICON_SEARCH, 'Look up a word', openSearch, { class: 'ghost icon srch' }); }
+function openSearch() {
+  const inp = h('input', { class: 'search', type: 'search', placeholder: LANGS[LANG].native, autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterkeyhint: 'search' });
+  const list = h('div', { class: 'srlist' });
+  let first = null;
+  const pick = (w) => { m.remove(); lookupWord(w, { x: 0 }); };
+  if (!S.lexKeys && S.lex) S.lexKeys = Object.keys(S.lex).map((k) => [deacc(k), k]);
+  const draw = () => {
+    const raw = inp.value.trim(), q = deacc(raw);
+    first = null; list.replaceChildren();
+    if (!q) return;
+    const out = [];
+    const hit = S.forms ? lookup(raw, S.forms) : null;
+    if (hit) out.push(hit.lemma);
+    const lx = S.lex || {};
+    const pre = (S.lexKeys || []).filter(([d, k]) => d.startsWith(q) && !out.includes(k)).map(([, k]) => k)
+      .sort((a, b) => (deacc(a) === q ? -1 : 0) - (deacc(b) === q ? -1 : 0) || (lx[a]?.r || 1e9) - (lx[b]?.r || 1e9)).slice(0, 10);
+    out.push(...pre);
+    if (!out.includes(raw.toLowerCase())) out.push(raw.toLowerCase());
+    first = out[0];
+    list.replaceChildren(...out.slice(0, 10).map((w) => { const e = lx[w]; const st2 = S.words.get(w)?.s; return h('button', { class: 'srrow', onclick: () => pick(w) }, h('b', { lang: LANG }, w), e?.lv ? h('span', { class: `pill lv lv${e.lv[0]}` }, e.lv) : null, st2 ? h('span', { class: 'small mute' }, st2 === 'S' ? 'Sure' : 'Studying') : null, h('span', { class: 'small mute srgl' }, e?.en?.[0]?.[1] || '')); }));
+  };
+  inp.addEventListener('input', draw);
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && first) { e.preventDefault(); pick(first); } });
+  const m = modal([inp, list]);
+  m.classList.add('srmodal');
+  setTimeout(() => inp.focus(), 30);
 }
