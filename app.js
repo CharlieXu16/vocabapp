@@ -817,6 +817,8 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
     const kinds = unit === 'Chapter';
     const starts = new Map(starts0.map((x) => [x.i, x.t || '']));
     const isSec = new Set(kinds ? starts0.filter((x) => x.sec && x.i).map((x) => x.i) : []);
+    let newSec = false; // what a tap adds: a chapter or a section (top switch)
+    const secNo = (i) => { const ks = [...starts.keys()].filter((k) => k < i).sort((a, b) => a - b); let n = 1; for (const k of ks) n = isSec.has(k) ? n + 1 : 1; return n + 1; };
     if (!starts.has(0)) starts.set(0, starts0[0]?.t || `${unit} 1`);
     const rows = [];
     const side = h('div', { class: 'spside' });
@@ -841,12 +843,12 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
         const inp = h('input', { class: 'sptitle', value: starts.get(i) || '', placeholder: unit === 'Section' || sec ? 'Section title' : 'Chapter title', oninput: () => { starts.set(i, inp.value); drawSide(); } });
         const kind = kinds && i ? h('span', { class: 'seg spkind' },
           h('button', { class: sec ? '' : 'on', onclick: (e) => { e.stopPropagation(); isSec.delete(i); paint(i); drawSide(); } }, 'Chapter'),
-          h('button', { class: sec ? 'on' : '', onclick: (e) => { e.stopPropagation(); isSec.add(i); if (/^Chapter \d+$/.test(starts.get(i) || '')) starts.set(i, `Section ${[...starts.keys()].filter((k) => k < i && isSec.has(k)).length + 2}`); paint(i); drawSide(); } }, 'Section')) : null;
+          h('button', { class: sec ? 'on' : '', onclick: (e) => { e.stopPropagation(); isSec.add(i); if (/^Chapter \d+$/.test(starts.get(i) || '')) starts.set(i, `Section ${secNo(i)}`); paint(i); drawSide(); } }, 'Section')) : null;
         r.prepend(h('div', { class: 'sphead' }, inp, kind, i === 0 ? null : h('button', { class: 'ghost icon', 'aria-label': unit === 'Section' ? 'Remove section start' : 'Remove start', onclick: (e) => { e.stopPropagation(); starts.delete(i); paint(i); drawSide(); } }, '×')));
       }
     };
     paras.forEach((p, i) => {
-      const r = h('div', { class: 'sprow', onclick: (e) => { if (e.target.closest('input,button') || starts.has(i)) return; starts.set(i, defTitle(i)); paint(i); drawSide(); } },
+      const r = h('div', { class: 'sprow', onclick: (e) => { if (e.target.closest('input,button') || starts.has(i)) return; if (kinds && newSec && i) { isSec.add(i); starts.set(i, (paras[i] || '').trim().length <= 80 ? paras[i].trim() : `Section ${secNo(i)}`); } else starts.set(i, defTitle(i)); paint(i); drawSide(); } },
         h('p', { class: 'sptext' + (CH_HEAD.test(p) && p.length < 80 ? ' looks' : '') }, p.length > 420 ? p.slice(0, 420) + '…' : p));
       rows.push(r); flow.append(r);
     });
@@ -858,7 +860,7 @@ function splitEditor(paras, starts0, title, unit = 'Chapter') {
       drawSide(); toast(n ? `${n} ${unit.toLowerCase()} starts found` : 'Nothing found');
     };
     const m = modal([h('div', { class: 'sptop' }, h('div', {}, h('h2', { style: 'margin:0' }, title || (unit === 'Section' ? 'Sections' : 'Chapters')), count),
-      h('div', { style: 'display:flex;gap:8px' }, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
+      h('div', { style: 'display:flex;gap:8px;align-items:center' }, kinds ? (() => { const sg = h('span', { class: 'seg spmode' }); const draw = () => sg.replaceChildren(h('button', { class: newSec ? '' : 'on', onclick: () => { newSec = false; draw(); } }, 'Split chapters'), h('button', { class: newSec ? 'on' : '', onclick: () => { newSec = true; draw(); } }, 'Split sections')); draw(); return sg; })() : null, h('button', { onclick: auto }, 'Auto-detect'), h('button', { onclick: () => { m.remove(); resolve(null); } }, 'Cancel'),
         h('button', { class: 'primary', onclick: () => { m.remove(); resolve([...starts.entries()].sort((a, b) => a[0] - b[0]).map(([i, t]) => ({ i, t: (t || '').trim(), ...(isSec.has(i) ? { sec: true } : {}) }))); } }, 'Done'))),
       h('div', { class: 'spbody' }, side, flow)]);
     m.classList.add('splitm'); m.onclick = null;
