@@ -2141,7 +2141,8 @@ function renderSettings() {
         skip.addEventListener('click', () => { secRow.hidden = settings().raSkip !== 'sec'; });
         return sec('Read aloud',
           row('Playback', segPick('raPlay', [['all', 'Continuous'], ['one', 'This sentence']], st.raPlay || 'all')),
-          row('Back / forward buttons', skip), secRow);
+          row('Back / forward buttons', skip), secRow,
+          row('When I turn the page', segPick('raTurn', [['stop', 'Stop'], ['keep', 'Keep reading'], ['page', 'Read this page']], st.raTurn || 'keep')));
       })(),
       sec('Auto-play',
         row('Word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
@@ -2702,6 +2703,7 @@ async function renderReader() {
     if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { o.cover?.remove(); } } else o.cover?.remove(); }
     redrawInk(); v.drawPostits?.();
     pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
+    if (d && S.readAloud?.v === v && !S.readAloud.auto) S.readAloud.onTurn?.();
     v.noteShow?.(); v.bmkSync?.();
     clearTimeout(v.posT);
     // one reading place for both modes: the page (normal reader) plus the sentence it starts at, so either mode can pick it up
@@ -3653,7 +3655,7 @@ function startReadAloud(v, pages, flow, draw) {
     // one even fill per line behind the sentence (like a highlight), translucent so level tints still show through
     if (first) sentenceBoxes(flow, first, last);
     // turn the page when the sentence starts beyond it
-    if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); }
+    if (first && S.view === v) { const r = pages.getBoundingClientRect(), x = first.getBoundingClientRect(); ra.auto = true; try { if (x.left >= r.right - 2) v.turn(1); else if (x.right <= r.left + 2) v.turn(-1); } finally { ra.auto = false; } }
   };
   const lines = (from, n) => sents.slice(from, from + n).map((s2, k) => ({ text: s2.t, id: String(from + k), language: LANG, ...(voice ? { voice } : {}), rate }));
   const useClaude = () => audioSrc('sent') === 'ai' && !ra.device;
@@ -3699,6 +3701,20 @@ function startReadAloud(v, pages, flow, draw) {
     if (useClaude()) { if (ra.paused) S.tts.resume(); else S.tts.pause(); }
     else { try { if (ra.paused) speechSynthesis.resume(); else speechSynthesis.pause(); } catch (e) { /* ignore */ } }
     ra.paused = !ra.paused; draw();
+  };
+  // you turned the page while it was reading: Settings → Read aloud → "When I turn the page"
+  ra.onTurn = () => {
+    const how = settings().raTurn || 'keep';
+    if (how === 'stop') { ra.stop(); return; }
+    if (how !== 'page') return;
+    // first sentence that starts on the page now shown (flow coordinates, so a running slide animation doesn't matter)
+    const fr = flow.getBoundingClientRect(), x0 = (v.sp || 0) * (v.step || 0);
+    let tok = null;
+    for (const w of flow.querySelectorAll('p[data-p] .w')) { const q = w.getBoundingClientRect(); if (q.left - fr.left >= x0 - 2) { tok = w; break; } }
+    if (!tok) return;
+    const p = +tok.closest('p').dataset.p, o = +tok.dataset.o;
+    const i = sents.findIndex((s2) => s2.p === p && o < s2.b);
+    if (i >= 0) play(i);
   };
   ra.jump = (d) => {
     // "Seconds": move inside the sentence being read (AI voice); past either end it steps to the next / previous sentence
