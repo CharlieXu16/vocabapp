@@ -947,7 +947,11 @@ input.numin{width:64px;height:34px;padding:0 8px;border:1px solid var(--edge);bo
 .aaswb i{display:block;width:36px;height:36px;border-radius:50%;border:1px solid var(--edge);box-sizing:border-box}
 .aaswb.on i{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--ink)}
 .aaswb span{color:var(--mute)}.aaswb.on span{color:var(--ink);font-weight:600}
-.aatwo{display:grid;grid-template-columns:3fr 2fr;gap:12px}
+.aatwo{display:flex;flex-wrap:wrap;gap:16px 12px}
+.aatwo>div{flex:1 1 auto;min-width:max-content}
+.aapop .lbl{white-space:nowrap}
+.aapop{max-height:calc(100dvh - 80px);overflow-y:auto}
+@media (max-width:420px){.aapop{left:12px;right:12px!important;width:auto}}
 .aachips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .aachip{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;min-height:36px;padding:0 8px;border:1px solid var(--edge);border-radius:999px;background:var(--bg);color:var(--mute);font:600 12px var(--bd);white-space:nowrap}
 .aachip i{width:10px;height:10px;border-radius:3px;border:1px solid var(--edge);background:transparent}

@@ -2666,6 +2666,8 @@ async function renderReader() {
   paintNotes(flow, v.bookId, v.ch);
   // pagination
   const layout = () => {
+    // a layout after you left (the reader being taken off screen shrinks it to nothing) must not touch your page
+    if (S.view !== v || !stage.isConnected || pages.clientWidth < 80) return;
     // reach the very bottom of the screen (under the home bar), not a few pixels short
     { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); const full = Math.max(innerHeight, document.documentElement.clientHeight, window.visualViewport?.height || 0); stage.style.height = Math.max(300, full - top) + 'px'; }
     // every device lays a page out at the same size (the smallest page that fits all your devices), so pages and handwriting match
@@ -2679,10 +2681,13 @@ async function renderReader() {
     if (v.one) for (const pg of flow.querySelectorAll(':scope > .opage')) { pg.classList.remove('long', 'longer'); const q = pg.firstElementChild; if (q && q.offsetHeight > H) { pg.classList.add('long'); if (q.offsetHeight > H) pg.classList.add('longer'); } }
     v.step = W + gap;
     v.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / v.step));
-    v.sp = Math.min(v.sp || 0, v.nsp - 1);
-    if (v.seekS) { const s0 = v.seekS; v.seekS = null; const pe = flow.querySelector(`p[data-p="${s0.p}"]`); let tok = null; if (pe) for (const x of pe.querySelectorAll('span[data-o]')) { if (+x.dataset.o > s0.o) break; tok = x; } const el = tok || pe; if (el) { const fr = flow.getBoundingClientRect(), xr = el.getBoundingClientRect(); v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((xr.left - fr.left + 2) / v.step))); } }
-    if (v.findP != null && v.one) { const k = v.oneSents.findIndex((x) => x.p >= v.findP); if (k >= 0) v.sp = k; v.findP = null; }
-    if (v.findP != null) { const pe = flow.querySelector(`p[data-p="${v.findP}"]`); if (pe) { v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((pe.offsetLeft + 2) / v.step))); pe.classList.add('pvflash'); setTimeout(() => pe.classList.remove('pvflash'), 2200); } v.findP = null; }
+    // the page you asked for (or came back to) is kept until you turn a page yourself:
+    // an early layout (page not full size yet, e.g. while returning from Settings) must not clamp it to page 1
+    if (v.spWant == null) v.spWant = v.sp || 0;
+    v.sp = Math.max(0, Math.min(v.spWant, v.nsp - 1));
+    if (v.seekS) { const s0 = v.seekS; v.seekS = null; const pe = flow.querySelector(`p[data-p="${s0.p}"]`); let tok = null; if (pe) for (const x of pe.querySelectorAll('span[data-o]')) { if (+x.dataset.o > s0.o) break; tok = x; } const el = tok || pe; if (el) { const fr = flow.getBoundingClientRect(), xr = el.getBoundingClientRect(); v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((xr.left - fr.left + 2) / v.step))); v.spWant = v.sp; } }
+    if (v.findP != null && v.one) { const k = v.oneSents.findIndex((x) => x.p >= v.findP); if (k >= 0) v.sp = k; v.findP = null; v.spWant = v.sp; }
+    if (v.findP != null) { const pe = flow.querySelector(`p[data-p="${v.findP}"]`); if (pe) { v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((pe.offsetLeft + 2) / v.step))); pe.classList.add('pvflash'); setTimeout(() => pe.classList.remove('pvflash'), 2200); } v.findP = null; v.spWant = v.sp; }
     const dpr = window.devicePixelRatio || 1;
     ink.width = mainPane.clientWidth * dpr; ink.height = mainPane.clientHeight * dpr;
     noteBoxes(flow);
@@ -2695,7 +2700,7 @@ async function renderReader() {
     if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch + 1, sp: 0, ...(v.one ? { one: true } : {}) }); } return; }
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6, ...(v.one ? { one: true } : {}) }); } return; }
     const old = v.sp;
-    v.sp += d;
+    v.sp += d; v.spWant = v.sp;
     if (d && turnMode() !== 'slide' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
     else flow.style.transition = v.noFlip || !d ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
