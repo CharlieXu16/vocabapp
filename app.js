@@ -3736,7 +3736,7 @@ function paperRegion(fr, flow, sp, step, x0, w, extra = '') {
   const f = h('div', { style: `position:absolute;top:0;left:0;width:${w}px;height:${fr.SH}px;overflow:hidden;background:var(--rbg);transform-origin:0 0;${extra}` });
   const win = h('div', { style: `position:absolute;left:${fr.ox - x0}px;top:${fr.oy}px;width:${fr.W}px;height:${fr.H}px;overflow:hidden` });
   const c = flow.cloneNode(true);
-  c.style.transition = 'none'; c.style.width = fr.W + 'px'; c.style.right = 'auto';
+  c.style.transition = 'none'; c.style.width = flow.style.width || fr.W + 'px'; c.style.right = 'auto';
   c.style.transform = `translateX(${-sp * step}px)`;
   c.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
   // poems: word spans carry no colour there, so the moving copies can be plain text (far less to lay out per turn)
@@ -3830,6 +3830,11 @@ function pageCurl(pages, flow, v, d, startX, startY, flowUnder, src) {
   const edge = h('div', { style: 'position:absolute;inset:0' });     // soft shadow around the lifted leaf
   layer.append(under, still, shadeU, front, edge, back, shadeB);
   fr.stage.append(layer);
+  // one sentence: the copy must sit exactly on the live sentence, or the line visibly jumps as the turn starts
+  if (flow.closest('.reader.one') && !src && flowUnder) {
+    const align = (reg, sp0) => { const cl = reg.querySelector('.flow'), a = flow.querySelectorAll(':scope > .opage')[sp0]?.querySelector('p'), b = cl?.querySelectorAll(':scope > .opage')[sp0]?.querySelector('p'); if (!a || !b) return; const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), dx = ra.left - rb.left, dy = ra.top - rb.top; if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) cl.style.transform = `translate(${-sp0 * step + dx}px,${dy}px)`; };
+    try { align(front, oldSp); } catch (_) { /* ignore */ }
+  }
   const grad = (dir, s, stops) => {
     const th = Math.atan2(dir.x, -dir.y);
     const L = Math.abs(W * Math.sin(th)) + Math.abs(H * Math.cos(th));
@@ -4177,7 +4182,8 @@ function readerSettings(anchor) {
   // one change redraws the panel in place (no close/reopen)
   const redraw = () => { const y = pop.scrollTop; pop.replaceChildren(...body()); pop.scrollTop = y; };
   const pick = (key, val) => { save({ [key]: val }); redraw(); };
-  const seg = (key, opts, font) => h('div', { class: 'seg' }, opts.map(([val, txt]) => h('button', { class: rset()[key] === val ? 'on' : '', style: font ? `font-family:${FONT_CSS[val] || 'inherit'};font-weight:500;font-size:13px` : '', onclick: () => pick(key, val) }, txt)));
+  const seg = (key, opts, font) => h('div', { class: 'seg' + (opts[0][2] ? ' iseg' : '') }, opts.map(([val, txt, svg]) => { const bt = h('button', { class: rset()[key] === val ? 'on' : '', style: font ? `font-family:${FONT_CSS[val] || 'inherit'};font-weight:500;font-size:13px` : '', onclick: () => pick(key, val), ...(svg ? { 'aria-label': txt, title: txt } : {}) }, svg ? '' : txt); if (svg) bt.innerHTML = svg; return bt; }));
+  const sv = (d) => `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const body = () => {
     const r = rset();
     const size = h('input', { type: 'range', min: 14, max: 28, value: r.size, 'aria-label': 'Size', oninput: () => { save({ size: +size.value }); val.textContent = size.value; } });
@@ -4188,8 +4194,8 @@ function readerSettings(anchor) {
       h('div', { class: 'aarow' }, h('span', { class: 'lbl' }, 'Background'), h('div', { class: 'aasw' }, [['white', 'White', '#FFFFFF'], ['grey', 'Light grey', '#F3F3F3'], ['paper', 'Paper', '#F4EDDF'], ['night', 'Night', '#121212']].map(([v2, t, c]) =>
         h('button', { class: 'aaswb' + (r.bg === v2 ? ' on' : ''), 'aria-label': t, onclick: () => pick('bg', v2) }, h('i', { style: `background:${c}` }), h('span', {}, t))))),
       h('div', { class: 'aarow aatwo' },
-        h('div', {}, h('span', { class: 'lbl' }, 'Line spacing'), seg('lh', [['tight', 'Tight'], ['normal', 'Normal'], ['loose', 'Loose']])),
-        h('div', {}, h('span', { class: 'lbl' }, 'Page turn'), seg('turn', [['flip', 'Book'], ['slide', 'Slide'], ['none', 'Instant']]))),
+        h('div', {}, h('span', { class: 'lbl' }, 'Line spacing'), seg('lh', [['tight', 'Tight', sv('<path d="M5 9h14M5 12h14M5 15h14"/>')], ['normal', 'Normal', sv('<path d="M5 7.5h14M5 12h14M5 16.5h14"/>')], ['loose', 'Loose', sv('<path d="M5 5.5h14M5 12h14M5 18.5h14"/>')]])),
+        h('div', {}, h('span', { class: 'lbl' }, 'Page turn'), seg('turn', [['flip', 'Book', sv('<path d="M5 4h14v10l-6 6H5z"/><path d="M19 14h-4.5a1.5 1.5 0 0 0-1.5 1.5V20"/>')], ['slide', 'Slide', sv('<rect x="3.5" y="5.5" width="9" height="13" rx="1"/><path d="M15.5 12h5M18 9.5l2.5 2.5-2.5 2.5"/>')], ['none', 'Instant', sv('<rect x="7.5" y="5" width="9" height="14" rx="1"/><path d="M4 9.5v5M20 9.5v5"/>')]]))),
       h('div', { class: 'aarow' }, h('span', { class: 'lbl' }, 'Level highlights'), h('div', { class: 'aachips' }, GROUPS.filter((g) => g.key !== 'X').map((G) =>
         h('button', { class: 'aachip lv' + G.key + (r.hl?.[G.key] ? ' on' : ''), 'aria-pressed': String(!!r.hl?.[G.key]), onclick: () => { save({ hl: { ...rset().hl, [G.key]: !rset().hl?.[G.key] } }); redraw(); } }, h('i'), G.label)))),
     ];
