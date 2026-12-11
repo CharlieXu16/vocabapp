@@ -2198,6 +2198,8 @@ function renderSettings() {
           row('Back / forward buttons', skip), secRow,
           row('When I turn the page', segPick('raTurn', [['stop', 'Stop'], ['keep', 'Keep reading'], ['page', 'Read this page']], st.raTurn || 'keep')));
       })(),
+      sec('Reading',
+        row('Page turn sound', sw(!!st.turnSound, (x) => { saveSettings({ turnSound: x }); if (x) pageSound(true); }))),
       sec('Auto-play',
         row('Word', sw(st.autoSpeak, (x) => saveSettings({ autoSpeak: x }))),
         row('Example sentences', snap('autoExN', 3, autoExN(), ['0', '1', '2', 'All']))),
@@ -2766,11 +2768,12 @@ async function renderReader() {
   const turn = (d) => {
     v.clearSel?.();
     const nsp = v.nsp || 1;
-    const chTurn = () => { S.chTurn = turnMode() === 'flip' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
+    const chTurn = () => { pageSound(); S.chTurn = turnMode() === 'flip' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
     if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch + 1, sp: 0, ...(v.one ? { one: true } : {}) }); } return; }
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6, ...(v.one ? { one: true } : {}) }); } return; }
     const old = v.sp;
     v.sp += d; v.spWant = v.sp;
+    if (d && !v.noFlip && !(S.readAloud?.v === v && S.readAloud.auto)) pageSound();
     if (d && turnMode() === 'flip' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
     else flow.style.transition = v.noFlip || !d || turnMode() === 'none' ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
@@ -3481,7 +3484,7 @@ async function mountRef(v, b, row, stage) {
   const turn = (d) => {
     if (d > 0 && st.sp >= st.nsp - 1) { if (st.rch < chs.length - 1) { show(st.rch + 1, 0); save(); } return; }
     if (d < 0 && st.sp <= 0) { if (st.rch > 0) { show(st.rch - 1, 'end'); save(); } return; }
-    const old = st.sp; st.sp += d; place(d, old); save();
+    const old = st.sp; st.sp += d; pageSound(); place(d, old); save();
   };
   v.refTurn = turn;
   // highlights and comments on the reference book (kept per reference chapter)
@@ -3727,6 +3730,27 @@ let swiping = false;
 })();
 let TOUCH_DEV = (() => { try { return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches; } catch (e) { return false; } })();
 const turnMode = () => rset().turn || 'flip';
+// a soft paper rustle made on the spot (filtered noise, no sound file); Settings → Audio → Page turn sound
+let PSND = null;
+function pageSound(force) {
+  if (!force && !settings().turnSound) return;
+  try {
+    const C = PSND || (PSND = new (window.AudioContext || window.webkitAudioContext)());
+    if (C.state === 'suspended') C.resume();
+    const t = C.currentTime + 0.01, dur = 0.42, sr = C.sampleRate, n = Math.floor(sr * dur);
+    const buf = C.createBuffer(1, n, sr), d = buf.getChannelData(0);
+    // grainy noise: paper fibres catch now and then
+    let last = 0; for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; last = last * 0.6 + w * 0.4; d[i] = (Math.random() < 0.02 ? w * 2.2 : last) * (0.7 + 0.3 * Math.sin(i / sr * 90)); }
+    const src = C.createBufferSource(); src.buffer = buf;
+    const bp = C.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(2600, t); bp.frequency.exponentialRampToValueAtTime(900, t + dur);
+    const hp = C.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 350;
+    const g = C.createGain();
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16, t + 0.05); g.gain.exponentialRampToValueAtTime(0.07, t + 0.18); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp); bp.connect(hp); hp.connect(g); g.connect(C.destination);
+    src.start(t); src.stop(t + dur + 0.02);
+  } catch (_) { /* no audio here */ }
+}
 // the paper is the whole reader stage, so margins turn with the text
 function paperFrame(pages) {
   const stage = pages.parentElement;
@@ -3904,6 +3928,7 @@ function pageCurl(pages, flow, v, d, startX, startY, flowUnder, src) {
       const keepGoing = fwd ? vx <= 0.5 : vx >= -0.5;
       if (turned && keepGoing) {
         const target = two ? { x: 2 * spineX - C.x, y: C.y } : { x: -W, y: C.y };
+        pageSound();
         tween(target, 260, () => { v.noFlip = true; v.turn(d); v.noFlip = false; requestAnimationFrame(end); });
       } else tween(C, 220, end);
     },
@@ -4667,7 +4692,7 @@ function renderNbRead() {
     pgLabel.textContent = (z > a + 1 ? `${a + 1}–${z}` : `${a + 1}`) + ` / ${sheets.length}`;
     const sh = sheetAtView(); bmBtn.classList.toggle('on', !!sh && nb.marks.includes(nbMk(sh.p, sh.j)));
   };
-  const turn = (d) => { const n = sp + d; if (n < 0 || n >= nsp()) return; const old = sp; sp = n; v.at = two ? sp * 2 : sp; place(d, old); };
+  const turn = (d) => { const n = sp + d; if (n < 0 || n >= nsp()) return; const old = sp; sp = n; v.at = two ? sp * 2 : sp; pageSound(); place(d, old); };
   const list = () => nbSections(b, (pi, j) => { const i = sheets.findIndex((x) => x.pi === pi && x.j >= j); v.at = Math.max(0, i); layout(); }, sheetAtView()?.pi);
   // finger: tap the top to show the bar, swipe or tap the outer edges to turn; mouse: click the edges; keys ← →
   let sw = null;
