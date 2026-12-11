@@ -885,6 +885,42 @@ input.search:focus,input.search:focus-visible{outline:none;border-color:rgba(190
 }
 .spside>.spch{flex:none}
 .spbody{min-height:0}
+/* v74 One sentence: Home card + reader mode with one sentence per page */
+.onecard{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:12px;border:1px solid var(--edge);border-radius:12px;padding:12px 14px 12px 12px;margin:12px 0 4px;background:var(--bg)}
+.onecard .obody{display:flex;align-items:center;gap:14px;min-width:0;padding:0;border:0;background:transparent;color:inherit;text-align:left;min-height:0;cursor:pointer}
+.onecard .obody:disabled{cursor:default}
+.ocov{flex:none;width:44px;height:58px;border-radius:4px;overflow:hidden;background:var(--soft);border:1px solid var(--line);display:block}
+.ocov img{width:100%;height:100%;object-fit:cover;display:block}
+.ocov.blank{display:flex;align-items:center;justify-content:center}
+.ocov.blank i{font:italic 400 22px/1 Literata,Georgia,serif;color:var(--mute)}
+.otext{display:flex;flex-direction:column;min-width:0;gap:2px}
+.olbl{font:600 11px var(--bd);letter-spacing:.2em;text-transform:uppercase;color:var(--mute)}
+.otext .ot{font:700 17px/1.25 var(--hd);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.otext .osub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oline{font:italic 400 15px/1.4 Literata,Georgia,'Noto Serif SC',serif;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.oline:empty{display:none}
+.onecard .oswitch{align-self:center}
+.onecard .obtn{height:48px;min-height:48px;font:700 15px var(--hd);letter-spacing:.01em;padding:0 26px;border-radius:10px;white-space:nowrap}
+@media (max-width:600px){
+.onecard{grid-template-columns:auto minmax(0,1fr);padding:12px}
+.onecard .obody{grid-column:1 / -1}
+.onecard .obtn{height:44px;min-height:44px;font-size:14px;padding:0 18px;width:100%}
+}
+.oplist{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.oplist .lbl{margin:12px 0 2px}
+.opick{display:flex;align-items:center;gap:12px;text-align:left;padding:8px 10px;border:1px solid transparent;border-radius:10px;background:transparent;color:inherit;min-height:0}
+.opick.on{border-color:var(--ink)}
+.opick .ocov{width:34px;height:45px}
+.reader.one .pages{width:100%;max-width:min(680px,calc(100% - 40px));margin-left:auto;margin-right:auto}
+.reader.one .opage{height:var(--oh);break-before:column;-webkit-column-break-before:always;break-inside:avoid;display:flex;flex-direction:column;overflow:hidden}
+.reader.one .opage::before,.reader.one .opage::after{content:'';flex:1 1 0;min-height:0}
+.reader.one.uptop .opage::after{flex-grow:2}
+.reader.one .flow{text-align:left;hyphens:none;-webkit-hyphens:none}
+.reader.one .flow p{flex:none;text-indent:0;margin:0 auto;width:fit-content;max-width:100%;font-size:1.2em;line-height:1.65;hyphens:none;-webkit-hyphens:none;overflow-wrap:normal}
+.reader.one .opage.long p{font-size:1em}
+.reader.one .opage.longer p{font-size:.85em}
+.reader.verse .flow p{white-space:pre-line}
+.reader.verse .flow .w{background-color:transparent!important}
 </style>
 
 </head>

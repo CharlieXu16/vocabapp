@@ -876,6 +876,7 @@ function renderHome() {
     S.dbError ? h('p', { class: 'err' }, S.dbError) : null,
     S.dataNote ? h('p', { class: 'err small' }, S.dataNote) : null,
     homeSteps(all.filter(([, b]) => b.kind !== 'poems' || b.mode === 'study')),
+    oneCard(all),
     ...homeOrder().flatMap((key) => key === 'words' ? [
     h('div', { class: 'stats' },
       h('button', { class: 'stat go', onclick: () => go({ name: 'words', filter: null, col: 'S' }) }, h('span', { class: 'small mute' }, enabledLangs().length > 1 ? `${LANGS[LANG].name} · Sure` : 'Sure'), h('b', {}, sure)),
@@ -894,6 +895,54 @@ function renderHome() {
         h('span', { class: 'small mute', style: 'margin-bottom:8px' }, `${done} / ${total} chapters`),
         h('span', { class: 'bar' }, h('i', { style: `width:${total ? (100 * done) / total : 0}%` })));
     })) : h('div', { class: 'empty' }, h('p', {}, 'No books yet'))] : [poemShelf()])));
+}
+// ---------- One sentence: a second way in, for spare moments — one sentence of the current book or poem collection ----------
+function oneBookId(all) {
+  const pick = settings().oneBook?.[LANG];
+  if (pick && S.books.get(pick) && !S.books.get(pick).deleted && (S.books.get(pick).lang || 'fr') === LANG) return pick;
+  // otherwise whatever was opened last (books and Florilège alike)
+  return all.slice().sort((a, b) => (b[1].opened || b[1].added || 0) - (a[1].opened || a[1].added || 0))[0]?.[0] || null;
+}
+function openOne(bookId) {
+  const b = S.books.get(bookId); if (!b?.chapters?.length) return;
+  const ch = Math.min(b.chapters.length - 1, b.pos?.ch ?? Math.max(0, b.chapters.findIndex((c) => !c.done)));
+  { const rv = S.rev; b.opened = Date.now(); queueWrite(bookId, { opened: b.opened }); S.rev = rv; }
+  go({ name: 'read', bookId, ch, sp: null, one: true });
+}
+function oneCard(all) {
+  const id = oneBookId(all), b = id ? S.books.get(id) : null;
+  const cov = b?.cover ? h('span', { class: 'ocov' }, h('img', { src: '_blob/' + b.cover, alt: '' })) : h('span', { class: 'ocov blank' }, h('i', {}, (b?.title || '·')[0]));
+  const line = h('span', { class: 'oline' });
+  const ch = b ? Math.min(b.chapters.length - 1, b.pos?.ch ?? Math.max(0, b.chapters.findIndex((c) => !c.done))) : 0;
+  // the sentence you will land on, as a quiet preview
+  if (b?.chapters?.[ch]?.asset) getChapter(b.chapters[ch].asset).then((data) => {
+    const t0 = String(b.chapters[ch].t || '').trim().toLowerCase();
+    const sents = chapterSentences(data || {}).filter((y) => !(y.p === 0 && (data.paras[0] || '').trim().toLowerCase() === t0)), s0 = b.pos?.ch === ch ? b.pos.s : null;
+    const x = sents[Math.max(0, s0 ? sents.findIndex((y) => y.p > s0.p || (y.p === s0.p && s0.o < y.b)) : 0)];
+    if (x) line.textContent = x.t.replace(/\s+/g, ' ');
+  }).catch(() => {});
+  return h('div', { class: 'onecard' + (b ? '' : ' none') },
+    h('button', { class: 'obody', disabled: !b, onclick: () => openOne(id) }, cov,
+      h('span', { class: 'otext' },
+        h('span', { class: 'olbl' }, 'One sentence'),
+        h('span', { class: 'ot' }, b ? b.title : '—'),
+        b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null,
+        line)),
+    h('button', { class: 'small imp oswitch', disabled: !all.length, onclick: () => pickOneBook(all) }, 'Switch'),
+    h('button', { class: 'primary obtn', disabled: !b, onclick: () => openOne(id) }, 'Read'));
+}
+function pickOneBook(all) {
+  const cur = oneBookId(all);
+  const choose = (bid) => { saveSettings({ oneBook: { ...(settings().oneBook || {}), [LANG]: bid } }); m.remove(); render(); };
+  const row = ([bid, b]) => h('button', { class: 'opick' + (bid === cur ? ' on' : ''), onclick: () => choose(bid) },
+    b.cover ? h('span', { class: 'ocov' }, h('img', { src: '_blob/' + b.cover, alt: '', loading: 'lazy' })) : h('span', { class: 'ocov blank' }, h('i', {}, (b.title || '?')[0])),
+    h('span', { class: 'otext' }, h('span', { class: 'ot' }, b.title), b.author ? h('span', { class: 'small mute' }, b.author) : null));
+  const books = shelfSort(all.filter(([, b]) => b.kind !== 'poems'), 'books'), poems = shelfSort(all.filter(([, b]) => b.kind === 'poems'), 'poems');
+  const m = modal([h('h2', {}, 'One sentence'),
+    h('div', { class: 'oplist' },
+      books.length ? h('div', { class: 'lbl' }, 'Library') : null, ...books.map(row),
+      poems.length ? h('div', { class: 'lbl' }, 'Florilège') : null, ...poems.map(row)),
+    h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Cancel'))]);
 }
 // home sections in the order chosen in Settings (time stats, Library, Florilège)
 function homeOrder() { const d = ['words', 'time', 'books', 'poems'], o = (settings().homeOrder || []).flatMap((k) => (k === 'stats' ? ['words', 'time'] : [k])).filter((k) => d.includes(k)); return [...o, ...d.filter((k) => !o.includes(k))]; }
@@ -2417,7 +2466,7 @@ function inkThumb(key, sp, step) {
   const W = pg?.clientWidth || 800, H = pg?.clientHeight || 600, sc = Math.min(260 / W, 180 / H);
   const box = h('div', { class: 'ithumb', style: `width:${Math.round(W * sc)}px;height:${Math.round(H * sc)}px` });
   const inner = h('div', { style: `position:absolute;left:0;top:0;width:${W}px;height:${H}px;transform:scale(${sc});transform-origin:0 0` });
-  if (fl && S.view?.name === 'read' && (isRef ? S.view.refKey : `${S.view.bookId}-${S.view.ch}`) === key) {
+  if (fl && S.view?.name === 'read' && (isRef ? S.view.refKey : S.view.inkKey) === key) {
     const c = fl.cloneNode(true);
     c.style.transition = 'none'; c.style.transform = `translateX(${-sp * step}px)`; c.style.opacity = '.55';
     c.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
@@ -2458,7 +2507,7 @@ function askInk() {
       for (const st of S.inkPend.get(key)) { const sp = Math.max(0, Math.floor(st[1] / kStep)); if (!by.has(sp)) by.set(sp, []); by.get(sp).push(st); }
       for (const [sp, list] of [...by.entries()].sort((a, b) => a[0] - b[0])) {
         const cb = h('input', { type: 'checkbox' }); cb.checked = true;
-        rows.push({ key, list, cb, sp, step: kStep, label: (key.includes('-ref-') ? 'Reference · page ' : key.includes('-pn-') ? 'Notes · page ' : 'Page ') + (sp + 1) });
+        rows.push({ key, list, cb, sp, step: kStep, label: (key.includes('-ref-') ? 'Reference · page ' : key.includes('-pn-') ? 'Notes · page ' : key.includes('-one-') ? 'Sentence ' : 'Page ') + (sp + 1) });
       }
     }
     const finish = (keepAll) => {
@@ -2490,14 +2539,18 @@ async function renderReader() {
   const aa = h('button', { class: 'ghost', 'aria-label': 'Reading settings', onclick: () => readerSettings(aa) }, 'Aa');
   const rdBox = h('span', { class: 'rdbox' });
   const erBtn = iconBtn(ICON_ERASER, 'Eraser (hold)', null, { class: 'ghost icon eraser' });
-  v.poem = isPoemRead(b);
-  v.dual = !v.poem && !!(b.ref && b.refOn);
+  // One-sentence mode (Home "One sentence"): the same reader, but every page holds a single sentence
+  v.one = !!v.one;
+  v.poem = !v.one && isPoemRead(b);
+  v.dual = !v.one && !v.poem && !!(b.ref && b.refOn);
+  // the shared reading place: opened from the other mode, land on the sentence it was at
+  if (!v.one && b.pos?.by === 'one' && b.pos.ch === v.ch && b.pos.s && (v.sp == null || v.sp === b.pos.sp) && v.findP == null) v.seekS = b.pos.s;
   const postBtn = iconBtn(ICON_POST, 'Add post-it', () => v.addPostit?.(), { class: 'ghost icon' });
   const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow') || document.querySelector('.reader .flow'));
-  const dualBtn = b.ref && !v.poem ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
+  const dualBtn = b.ref && !v.poem && !v.one ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
-  const tb = topBar(`${b.title} · ${c.t}`, () => go({ name: 'book', id: v.bookId }), h('span', { class: 'topx' }, bmBtn, postBtn, dualBtn, rdBox, aa, fsBtn), true);
+  const tb = topBar(`${b.title} · ${c.t}`, () => go(v.one ? { name: 'home' } : { name: 'book', id: v.bookId }), h('span', { class: 'topx' }, bmBtn, postBtn, dualBtn, rdBox, aa, fsBtn), true);
   tb.classList.add('rtop', 'autohide');
   $app.append(tb);
   const stage = h('div', { class: `reader bg-${rbg()}` });
@@ -2519,6 +2572,9 @@ async function renderReader() {
   stage.append(row);
   if (v.dual || (v.poem && !isPhone())) stage.classList.add('dual');
   if (v.poem) stage.classList.add('poem');
+  if (v.one) stage.classList.add('one');
+  if (v.one && PEN_DEV()) stage.classList.add('uptop');
+  if (v.one && b.kind === 'poems') stage.classList.add('verse');
   // the top bar hides while reading; a finger (or mouse) tap in the top strip brings it back over the page for a while
   const barShow = (on) => {
     clearTimeout(v.barT);
@@ -2541,28 +2597,44 @@ async function renderReader() {
   if (S.view !== v) return;
   const ch = chapterView(ch0, b);
   v.chData = ch;
-  flow.replaceChildren(h('h2', { class: 'rch' }, c.t));
+  flow.replaceChildren(v.one ? '' : h('h2', { class: 'rch' }, c.t));
   const forms = S.forms || {};
   const secAt = new Map(hasSecs(c) ? c.secs.filter((x) => x.p > 0).map((x) => [x.p, x.t]) : []);
+  const oneSents = v.one ? chapterSentences(ch) : null;
+  if (v.one) v.oneSents = [];
   (ch.paras || []).forEach((para, pi) => {
     if (pi === 0 && para.trim().toLowerCase() === String(c.t).trim().toLowerCase()) return;
     // a section always begins on a fresh page
-    if (secAt.has(pi)) flow.append(h('h3', { class: 'rsec' }, para.trim() === String(secAt.get(pi)).trim() ? '' : secAt.get(pi)));
+    if (!v.one && secAt.has(pi)) flow.append(h('h3', { class: 'rsec' }, para.trim() === String(secAt.get(pi)).trim() ? '' : secAt.get(pi)));
     const pe = h('p', { 'data-p': pi });
     let at = 0;
+    // one-sentence mode: the paragraph's words are dealt out to one page per sentence (offsets stay paragraph-based, so notes and ink keys match)
+    const ss = v.one ? oneSents.filter((x) => x.p === pi) : null;
+    const sp0 = ss ? ss.map((x) => { const q = h('p', { 'data-p': pi }); v.oneSents.push(x); flow.append(h('div', { class: 'opage' }, q)); return q; }) : null;
+    if (ss && !ss.length) return;
+    const put = (el, o) => { if (!ss) { pe.append(el); return; } let k = 0; while (k < ss.length - 1 && o >= ss[k + 1].a) k++; sp0[k].append(el); };
     for (const tk of wordsOf(para)) {
-      if (tk.start > at) pe.append(h('span', { class: 'g', 'data-o': at }, para.slice(at, tk.start)));
+      if (tk.start > at) put(h('span', { class: 'g', 'data-o': at }, para.slice(at, tk.start)), at);
       const hit = lookup(tk.t, forms);
       const lemma = hit?.lemma || tk.t.toLowerCase();
       const isName = /^\p{Lu}/u.test(tk.t) && ch.names?.[tk.t] && !(b.notNames || []).includes(tk.t);
       const e = ch.words[lemma];
       const sp = h('span', { class: 'w' + (isName ? ' nm' : ''), 'data-o': tk.start, 'data-l': isName ? '' : lemma, 'data-g': isName ? '' : (e?.g || '') }, tk.t);
-      pe.append(sp);
+      put(sp, tk.start);
       at = tk.start + tk.t.length;
     }
-    if (at < para.length) pe.append(h('span', { class: 'g', 'data-o': at }, para.slice(at)));
-    flow.append(pe);
+    if (at < para.length) put(h('span', { class: 'g', 'data-o': at }, para.slice(at)), at);
+    if (!ss) flow.append(pe);
   });
+  if (v.one) {
+    if (!v.oneSents.length) flow.append(h('div', { class: 'opage' }, h('p', {}, '…')));
+    // where to start: the sentence the shared reading place points at (either mode), else the chapter's first
+    if (v.sp == null) {
+      const s0 = b.pos?.ch === v.ch ? b.pos.s : null;
+      const k = s0 ? v.oneSents.findIndex((x) => x.p > s0.p || (x.p === s0.p && s0.o < x.b)) : 0;
+      v.sp = Math.max(0, k);
+    }
+  }
   applyReadStyle(stage, flow);
   paintWords(flow);
   paintNotes(flow, v.bookId, v.ch);
@@ -2571,14 +2643,19 @@ async function renderReader() {
     // reach the very bottom of the screen (under the home bar), not a few pixels short
     { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); const full = Math.max(innerHeight, document.documentElement.clientHeight, window.visualViewport?.height || 0); stage.style.height = Math.max(300, full - top) + 'px'; }
     // every device lays a page out at the same size (the smallest page that fits all your devices), so pages and handwriting match
-    const { W, H, two, gap } = sharedPage(pages, v.poem ? 'poem' : v.dual ? 'dual' : 'book', true);
+    const { W, H, two, gap } = sharedPage(pages, v.one ? 'one' : v.poem ? 'poem' : v.dual ? 'dual' : 'book', !v.one);
+    flow.style.setProperty('--oh', H + 'px');
     flow.style.right = 'auto'; flow.style.width = W + 'px';
     flow.style.columnWidth = 'auto'; flow.style.columnCount = two ? 2 : 1;
     flow.style.columnGap = `${gap}px`;
     flow.style.height = H + 'px';
+    // a sentence too long for the page gets a smaller size rather than being cut
+    if (v.one) for (const pg of flow.querySelectorAll(':scope > .opage')) { pg.classList.remove('long', 'longer'); const q = pg.firstElementChild; if (q && q.offsetHeight > H) { pg.classList.add('long'); if (q.offsetHeight > H) pg.classList.add('longer'); } }
     v.step = W + gap;
     v.nsp = Math.max(1, Math.ceil((flow.scrollWidth + gap) / v.step));
     v.sp = Math.min(v.sp || 0, v.nsp - 1);
+    if (v.seekS) { const s0 = v.seekS; v.seekS = null; const pe = flow.querySelector(`p[data-p="${s0.p}"]`); let tok = null; if (pe) for (const x of pe.querySelectorAll('span[data-o]')) { if (+x.dataset.o > s0.o) break; tok = x; } const el = tok || pe; if (el) { const fr = flow.getBoundingClientRect(), xr = el.getBoundingClientRect(); v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((xr.left - fr.left + 2) / v.step))); } }
+    if (v.findP != null && v.one) { const k = v.oneSents.findIndex((x) => x.p >= v.findP); if (k >= 0) v.sp = k; v.findP = null; }
     if (v.findP != null) { const pe = flow.querySelector(`p[data-p="${v.findP}"]`); if (pe) { v.sp = Math.max(0, Math.min(v.nsp - 1, Math.floor((pe.offsetLeft + 2) / v.step))); pe.classList.add('pvflash'); setTimeout(() => pe.classList.remove('pvflash'), 2200); } v.findP = null; }
     const dpr = window.devicePixelRatio || 1;
     ink.width = pages.clientWidth * dpr; ink.height = pages.clientHeight * dpr;
@@ -2589,8 +2666,8 @@ async function renderReader() {
     v.clearSel?.();
     const nsp = v.nsp || 1;
     const chTurn = () => { S.chTurn = turnMode() !== 'slide' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
-    if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return openReader(v.bookId, v.ch + 1, 0); } return; }
-    if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6 }); } return; }
+    if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch + 1, sp: 0, ...(v.one ? { one: true } : {}) }); } return; }
+    if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6, ...(v.one ? { one: true } : {}) }); } return; }
     const old = v.sp;
     v.sp += d;
     if (d && turnMode() !== 'slide' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
@@ -2602,13 +2679,20 @@ async function renderReader() {
     pgLabel.textContent = `${v.sp + 1} / ${nsp}`;
     v.noteShow?.(); v.bmkSync?.();
     clearTimeout(v.posT);
-    v.posT = setTimeout(() => { b.pos = { ch: v.ch, sp: v.sp }; queueWrite(v.bookId, { pos: b.pos }); }, 800);
+    // one reading place for both modes: the page (normal reader) plus the sentence it starts at, so either mode can pick it up
+    v.posT = setTimeout(() => {
+      if (S.view !== v) return;
+      if (v.one) { const x = v.oneSents[v.sp]; b.pos = { ch: v.ch, sp: b.pos?.ch === v.ch ? (b.pos.sp || 0) : 0, by: 'one', at: Date.now(), ...(x ? { s: { p: x.p, o: x.a } } : {}) }; }
+      else { const r = pages.getBoundingClientRect(); let tok = null; for (const x of flow.querySelectorAll('p[data-p] .w')) { const q = x.getBoundingClientRect(); if (q.right > r.left + 2 && q.left < r.right) { tok = x; break; } } b.pos = { ch: v.ch, sp: v.sp, by: 'page', at: Date.now(), ...(tok ? { s: { p: +tok.closest('p').dataset.p, o: +tok.dataset.o } } : {}) }; }
+      queueWrite(v.bookId, { pos: b.pos });
+    }, 800);
     if (v.sp >= nsp - 1) { if (!c.done) { c.done = true; queueWrite(v.bookId, { chapters: b.chapters }); } }
   };
   v.turn = turn; v.relayout = layout;
   readAloudControl(rdBox, v, pages, flow);
   // Apple Pencil handwriting: pen strokes only, stored in flow coordinates per chapter
-  const inkKey = `${v.bookId}-${v.ch}`;
+  const inkKey = v.one ? `${v.bookId}-one-${v.ch}` : `${v.bookId}-${v.ch}`;
+  v.inkKey = inkKey;
   restoreInkDraft(inkKey);
   const redrawInk = () => {
     const g = ink.getContext('2d'), dpr = window.devicePixelRatio || 1;
@@ -2837,7 +2921,7 @@ function mountPostits(v, b, stage) {
   const list = () => postitsOf(v.bookId);
   const setList = (items) => { S.postits.set(v.bookId, items); savePostits(v.bookId); };
   const draw = () => {
-    layer.replaceChildren(...list().filter((n) => n.ch === v.ch && n.sp === (v.sp || 0)).map(card));
+    layer.replaceChildren(...list().filter((n) => n.ch === v.ch && n.sp === (v.sp || 0) && !!n.one === !!v.one).map(card));
   };
   const card = (n) => {
     const W = stage.clientWidth, H = stage.clientHeight;
@@ -2939,7 +3023,7 @@ function mountPostits(v, b, stage) {
     return el;
   };
   v.addPostit = () => {
-    const n = { id: 'p' + Date.now().toString(36), ch: v.ch, sp: v.sp || 0, x: null, y: null, w: 260, h: 220, text: '', s: [] };
+    const n = { id: 'p' + Date.now().toString(36), ch: v.ch, sp: v.sp || 0, ...(v.one ? { one: 1 } : {}), x: null, y: null, w: 260, h: 220, text: '', s: [] };
     setList(list().concat([n]));
     S.undo.push({ postitAdd: n, bookId: v.bookId, changes: [], label: 'Add post-it' }); refreshUndo();
     draw();
@@ -3520,10 +3604,10 @@ function startReadAloud(v, pages, flow, draw) {
     flow.querySelectorAll('.rdcur,.rabox').forEach((e) => (e.classList.contains('rabox') ? e.remove() : e.classList.remove('rdcur')));
     try { CSS.highlights?.delete('rd'); } catch (e) { /* ignore */ }
     const s2 = sents[i]; if (!s2) return;
-    const pe = flow.querySelector(`p[data-p="${s2.p}"]`); if (!pe) return;
+    const pes = flow.querySelectorAll(`p[data-p="${s2.p}"]`); if (!pes.length) return;
     let first = null;
     let last = null;
-    for (const sp of pe.children) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { first = first || sp; last = sp; } }
+    for (const sp of [...pes].flatMap((pe) => [...pe.children])) { const o = +sp.dataset.o; if (o >= s2.a && o < s2.b) { first = first || sp; last = sp; } }
     // one even fill per line behind the sentence (like a highlight), translucent so level tints still show through
     if (first) sentenceBoxes(flow, first, last);
     // turn the page when the sentence starts beyond it
@@ -3632,7 +3716,7 @@ function chromeColour(c) {
 }
 function applyReadStyle(stage, flow) {
   const rs = rset();
-  stage.className = `reader bg-${rbg()}` + ['dual', 'poem', 'cs', 'pen'].filter((k) => stage.classList.contains(k)).map((k) => ' ' + k).join('');
+  stage.className = `reader bg-${rbg()}` + ['dual', 'poem', 'cs', 'pen', 'one', 'verse', 'uptop'].filter((k) => stage.classList.contains(k)).map((k) => ' ' + k).join('');
   // Latin face first; Chinese falls through to an old-style Song (your uploaded font, an installed KingHwa OldSong, then Noto Serif SC)
   loadZhFont();
   const ZH = "'VA Zh','KingHwa_OldSong','京华老宋体','Noto Serif SC','Songti SC',serif";
@@ -3717,7 +3801,7 @@ function selPopover(flow, custom, rctx) {
   const v = S.view;
   const off = selOffsets(range); if (!off) return;
   const add = (comment) => {
-    const extra = rctx ? { ref: 1, ch: rctx.ch(), sp: rctx.sp(), rt: rctx.title, rct: rctx.chTitle() } : { ch: v.ch, sp: v.sp };
+    const extra = rctx ? { ref: 1, ch: rctx.ch(), sp: rctx.sp(), rt: rctx.title, rct: rctx.chTitle() } : (v.one ? { ch: v.ch, sp: null } : { ch: v.ch, sp: v.sp });
     const items = notesOf(v.bookId).concat([{ id: Date.now().toString(36), ...off, text: text.slice(0, 1200), c: comment || '', t: Date.now(), ...extra }]);
     saveNotes(v.bookId, items); sel.removeAllRanges(); pop.remove(); repaintNotes();
   };
@@ -3960,7 +4044,7 @@ function bookNotesRow(bookId) {
 }
 function openNote(bookId, n) {
   const b = S.books.get(bookId); if (!b) return;
-  if (!n.ref) return openReader(bookId, n.ch, n.sp || 0);
+  if (!n.ref) return n.sp == null ? go({ name: 'read', bookId, ch: n.ch, sp: 0, findP: n.p1 }) : openReader(bookId, n.ch, n.sp || 0);
   if (n.gone || !b.ref) return toast('Reference book removed');
   const nr = b.ref.n || 1; let ch = 0;
   for (let i = 0; i < b.chapters.length; i++) if (refChFor(b, i, nr) === n.ch) { ch = i; break; }
@@ -4016,6 +4100,7 @@ function renderNotes() {
 function inkKeyParts(key) {
   let m = key.match(/^(.*)-pn-(\d+)$/); if (m) return { bookId: m[1], ref: false, pn: true, ch: +m[2] };
   m = key.match(/^(.*)-ref-(\d+)$/); if (m) return { bookId: m[1], ref: true, ch: +m[2] };
+  m = key.match(/^(.*)-one-(\d+)$/); if (m) return { bookId: m[1], ref: false, one: true, ch: +m[2] };
   m = key.match(/^(.*)-xref[0-9a-z]+-(\d+)$/); if (m) return { bookId: m[1], ref: true, old: true, ch: +m[2] };
   m = key.match(/^(.*)-(\d+)$/); return m ? { bookId: m[1], ref: false, ch: +m[2] } : null;
 }
@@ -4069,7 +4154,7 @@ function nbOpen(x) {
     b.refOn = true; b.refSp = { ...(b.refSp || {}), [x.ch]: x.sp }; queueWrite(x.bookId, { refOn: true, refSp: b.refSp });
     return go({ name: 'read', bookId: x.bookId, ch, sp: b.pos?.ch === ch ? b.pos.sp : 0 });
   }
-  go({ name: 'read', bookId: x.bookId, ch: x.ch, sp: x.sp });
+  go({ name: 'read', bookId: x.bookId, ch: x.ch, sp: x.sp, ...(x.one || x.n?.one ? { one: true } : {}) });
 }
 function nbCard(x) {
   let pic, del;
@@ -4483,18 +4568,20 @@ function renderPoemBook(id) {
 // ---------- bookmarks (books and poems): b.marks = [{ ch, pi, sp, t, at }] ----------
 const ICON_BMK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M7 3.5h10v17l-5-4-5 4z"/></svg>';
 function firstParaOnSpread(flow, v) {
+  if (v.one) return flow?.querySelectorAll(':scope > .opage')[v.sp || 0]?.querySelector('p[data-p]') || null;
   const x0 = (v.sp || 0) * (v.step || 0);
   for (const p of flow.querySelectorAll('p[data-p]')) if (p.offsetLeft + p.offsetWidth > x0 + 4) return p;
   return null;
 }
 function bookmarkBtn(v, b, flowOf) {
+  const same = (m) => m.ch === v.ch && m.sp === (v.sp || 0) && !!m.one === !!v.one;
   const toggle = () => {
     const marks = b.marks || [];
-    const i = marks.findIndex((m) => m.ch === v.ch && m.sp === (v.sp || 0));
+    const i = marks.findIndex(same);
     if (i >= 0) { marks.splice(i, 1); toast('Bookmark removed'); }
     else {
       const p = firstParaOnSpread(flowOf(), v);
-      marks.push({ ch: v.ch, sp: v.sp || 0, pi: p ? +p.dataset.p : 0, t: (p?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90), at: Date.now() });
+      marks.push({ ch: v.ch, sp: v.sp || 0, ...(v.one ? { one: 1 } : {}), pi: p ? +p.dataset.p : 0, t: (p?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 90), at: Date.now() });
       toast('Bookmarked');
     }
     b.marks = marks; queueWrite(v.bookId, { marks });
@@ -4503,7 +4590,7 @@ function bookmarkBtn(v, b, flowOf) {
   // touch screens: pull the page down to bookmark it (no button); computers keep the button
   const btn = TOUCH_DEV ? null : iconBtn(ICON_BMK, 'Bookmark this page', toggle, { class: 'ghost icon bmk' });
   const sync = () => {
-    const on = (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0));
+    const on = (b.marks || []).some(same);
     btn?.classList.toggle('on', on);
     // a small ribbon in the page's top-right corner marks a bookmarked page
     const pages = flowOf()?.parentElement, pane = pages?.parentElement; if (!pane) return;
@@ -4513,14 +4600,14 @@ function bookmarkBtn(v, b, flowOf) {
     rib.classList.toggle('on', on);
   };
   v.bmkSync = sync; v.bmkToggle = toggle;
-  v.bmkOn = () => (b.marks || []).some((m) => m.ch === v.ch && m.sp === (v.sp || 0));
+  v.bmkOn = () => (b.marks || []).some(same);
   return btn;
 }
 function bookmarksRow(id) {
   const b = S.books.get(id), marks = (b.marks || []).slice().sort((x, y) => x.ch - y.ch || x.sp - y.sp);
   if (!marks.length) return null;
   return h('section', { class: 'bmrow' }, h('div', { class: 'lbl' }, 'Bookmarks'),
-    h('div', { class: 'bmlist' }, marks.map((m) => h('button', { class: 'bm', onclick: () => go({ name: 'read', bookId: id, ch: m.ch, sp: m.sp, findP: m.pi }) },
+    h('div', { class: 'bmlist' }, marks.map((m) => h('button', { class: 'bm', onclick: () => go({ name: 'read', bookId: id, ch: m.ch, sp: m.sp, findP: m.pi, ...(m.one ? { one: true } : {}) }) },
       h('span', { class: 'small mute' }, b.chapters[m.ch]?.t || ''), h('span', { class: 'bmt' }, m.t || '…')))));
 }
 
