@@ -886,7 +886,7 @@ function renderHome() {
     ] : key === 'time' ? [settings().homeCharts === false ? null : timeCharts()] : key === 'books' ? [
     h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap' },
       h('h2', {}, 'Library'),
-      h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import EPUB')), fileIn),
+      h('span', { class: 'shelfbtns' }, shelfToggle('books'), h('button', { class: 'small imp', onclick: () => fileIn.click(), disabled: !S.db || !S.assets }, '+ Import')), fileIn),
     books.length ? shelfGrid('books', innerWidth < 600 ? 150 : 180, innerWidth < 600 ? 10 : 16, books.map(([id, b]) => {
       const done = (b.chapters || []).filter((c) => c.done).length, total = (b.chapters || []).length;
       return h('button', { class: 'book' + (b.cover ? ' hascov' : ''), 'data-id': id, onclick: () => openBook(id) },
