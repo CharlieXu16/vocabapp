@@ -320,6 +320,14 @@
       },
       add(text) { const g = gen; queue.push(...norm(text)); if (!playing && queue.length) run(g); return Promise.resolve(); },
       stop() { halt('aborted'); },
+      // move inside the clip being played; 'before' / 'after' when that would leave it
+      seek(dt) {
+        if (!playing || !el.src) return 'none';
+        const t = el.currentTime + dt;
+        if (t < 0) { if (el.currentTime < 0.6) return 'before'; el.currentTime = 0; return 'ok'; }
+        if (isFinite(el.duration) && t >= el.duration - 0.05) return 'after';
+        el.currentTime = t; return 'ok';
+      },
       pause() { paused = true; try { el.pause(); } catch (e) { /* ignore */ } emit(stateSubs, { state: 'paused' }); },
       resume() { paused = false; try { el.play(); } catch (e) { /* ignore */ } emit(stateSubs, { state: 'speaking' }); },
       onState(f) { stateSubs.add(f); return () => stateSubs.delete(f); },
