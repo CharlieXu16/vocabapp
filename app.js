@@ -920,18 +920,18 @@ function oneCard(all) {
     const t0 = String(b.chapters[ch].t || '').trim().toLowerCase();
     const sents = chapterSentences(data || {}).filter((y) => !(y.p === 0 && (data.paras[0] || '').trim().toLowerCase() === t0)), s0 = b.pos?.ch === ch ? b.pos.s : null;
     const x = sents[Math.max(0, s0 ? sents.findIndex((y) => y.p > s0.p || (y.p === s0.p && s0.o < y.b)) : 0)];
-    if (x) line.textContent = x.t.replace(/\s+/g, ' ');
+    if (x) line.textContent = '“' + x.t.replace(/\s+/g, ' ').trim() + '”';
   }).catch(() => {});
   S.oneAll = all;
   // the switch sits beside the title (grey, small) so the Read button can be big
   return h('div', { class: 'onecard' + (b ? '' : ' none') },
     h('div', { class: 'obody', role: 'button', tabindex: b ? 0 : -1, onclick: (e) => { if (b && !e.target.closest('.oswitch')) openOne(id); } }, cov,
       h('span', { class: 'otext' },
-        h('span', { class: 'olbl' }, 'One sentence'),
         h('span', { class: 'otrow' }, h('span', { class: 'ot' }, b ? b.title : '—'),
           h('button', { class: 'oswitch', disabled: !all.length, onclick: (e) => { e.stopPropagation(); pickOneBook(all); } }, 'Switch')),
-        b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null,
-        line)),
+        b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null)),
+    // the sentence you will land on sits in the open middle of the card
+    h('div', { class: 'oquote', onclick: () => { if (b) openOne(id); } }, line),
     h('div', { class: 'oright' },
       h('button', { class: 'primary obtn', disabled: !b, onclick: () => openOne(id) }, 'Read')));
 }
