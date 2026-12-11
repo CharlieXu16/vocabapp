@@ -927,9 +927,9 @@ function oneCard(all) {
   return h('div', { class: 'onecard' + (b ? '' : ' none') },
     h('div', { class: 'obody', role: 'button', tabindex: b ? 0 : -1, onclick: (e) => { if (b && !e.target.closest('.oswitch')) openOne(id); } }, cov,
       h('span', { class: 'otext' },
-        h('span', { class: 'otrow' }, h('span', { class: 'ot' }, b ? b.title : '—'),
-          h('button', { class: 'oswitch', disabled: !all.length, onclick: (e) => { e.stopPropagation(); pickOneBook(all); } }, 'Switch')),
-        b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null)),
+        h('span', { class: 'ot' }, b ? b.title : '—'),
+        b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null,
+        h('button', { class: 'oswitch', disabled: !all.length, onclick: (e) => { e.stopPropagation(); pickOneBook(all); } }, 'Switch'))),
     // the sentence you will land on sits in the open middle of the card
     h('div', { class: 'oquote', onclick: () => { if (b) openOne(id); } }, line),
     h('div', { class: 'oright' },
@@ -3276,7 +3276,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
     ta.addEventListener('keydown', (e) => e.stopPropagation());
   }
   const paper = h('div', { class: 'nbpaper' }, sheet);
-  const cv = h('canvas', { class: 'nbink' }), lv = h('canvas', { class: 'nbink' });
+  const lv = h('canvas', { class: 'nbink' });
   const pgLabel = h('button', { class: 'pg nbpg', onclick: () => pageList() });
   // which read page (between dark lines) is in view: the one under the upper third of the pane
   const sheetJ = () => Math.max(0, Math.floor((paper.scrollTop + paper.clientHeight * 0.3) / (NB_PAGE * kk())));
@@ -3287,7 +3287,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
     iconBtn(ICON_PREV, 'Previous notebook page', () => turnTo(nb.cur - 1)), pgLabel, iconBtn(ICON_NEXT, 'Next notebook page', () => turnTo(nb.cur + 1)),
     h('span', { class: 'nbright' }, mark, iconBtn(ICON_NBNEW, 'New section', () => newPage(), { class: 'nbnew' })));
   const grip = h('div', { class: 'nbgrip', 'aria-label': 'Resize notebook' }, h('i'));
-  const pane = h('div', { class: 'rpane rnb' }, paper, cv, lv, grip, footEl);
+  const pane = h('div', { class: 'rpane rnb' }, paper, lv, grip, footEl);
   row.append(pane);
   if (settings().nbSide === 'left') stage.classList.add('nbleft');
   const foot = () => {
@@ -3305,23 +3305,36 @@ function mountNotebook(v, b, row, stage, mainPane) {
     ribbons();
     if (ta) { if (ta.value !== (pg().text || '')) ta.value = pg().text || ''; ta.style.height = (pg().h || NB_H0) + 'px'; ta.style.transform = `scale(${k})`; }
     const dpr = window.devicePixelRatio || 1;
-    for (const c of [cv, lv]) { c.style.left = paper.offsetLeft + 'px'; c.style.top = paper.offsetTop + 'px'; c.style.width = paper.clientWidth + 'px'; c.style.height = paper.clientHeight + 'px'; c.width = Math.round(paper.clientWidth * dpr); c.height = Math.round(paper.clientHeight * dpr); }
+    for (const c of [lv]) { c.style.left = paper.offsetLeft + 'px'; c.style.top = paper.offsetTop + 'px'; c.style.width = paper.clientWidth + 'px'; c.style.height = paper.clientHeight + 'px'; c.width = Math.round(paper.clientWidth * dpr); c.height = Math.round(paper.clientHeight * dpr); }
     redraw();
   };
   const xf = (g) => { const dpr = window.devicePixelRatio || 1, k = kk(); g.setTransform(dpr * k, 0, 0, dpr * k, -paper.scrollLeft * dpr, -paper.scrollTop * dpr); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor(); };
+  // the ink lives on the paper itself (one canvas per read page), so scrolling moves it with no redrawing
+  const tiles = [];
   const redraw = () => {
-    const g = cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height); xf(g);
-    for (const st of S.ink.get(key()) || []) { g.lineWidth = inkW(st); smoothStroke(g, st); }
+    const k = kk(), dpr = window.devicePixelRatio || 1, Hp = pg().h || NB_H0, n = Math.max(1, Math.ceil(Hp / NB_PAGE)), W = Math.round(paper.clientWidth * z), th = NB_PAGE * k;
+    while (tiles.length < n) { const c = h('canvas', { class: 'nbtile' }); tiles.push(c); sheet.append(c); }
+    while (tiles.length > n) tiles.pop().remove();
+    const strokes = (S.ink.get(key()) || []).map((st) => { let a = Infinity, b2 = -Infinity; for (let i = 2; i < st.length; i += 2) { if (st[i] < a) a = st[i]; if (st[i] > b2) b2 = st[i]; } return [st, a, b2]; });
+    tiles.forEach((c, j) => {
+      const cw = Math.round(W * dpr), ch = Math.round(Math.min(th, Hp * k - j * th) * dpr);
+      if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = Math.max(1, ch); }
+      c.style.top = (j * th) + 'px'; c.style.width = W + 'px'; c.style.height = (c.height / dpr) + 'px';
+      const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
+      g.setTransform(dpr * k, 0, 0, dpr * k, 0, -j * th * dpr); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
+      const y0 = j * NB_PAGE - 20, y1 = (j + 1) * NB_PAGE + 20;
+      for (const [st, a, b2] of strokes) if (b2 >= y0 && a <= y1) { g.lineWidth = inkW(st); smoothStroke(g, st); }
+    });
   };
   let raf = 0; const redrawSoon = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; redraw(); }); };
-  paper.addEventListener('scroll', () => { redrawSoon(); mark.classList.toggle('on', nb.marks.includes(nbMk(pg(), sheetJ()))); });
+  paper.addEventListener('scroll', () => { mark.classList.toggle('on', nb.marks.includes(nbMk(pg(), sheetJ()))); });
   v.nbRedraw = redraw;
   const turnTo = (i) => { if (i < 0 || i >= nb.pages.length) return; nb.cur = i; save(); paper.scrollTop = 0; foot(); fit(); pane.classList.remove('nbflip'); void pane.offsetWidth; pane.classList.add('nbflip'); };
   const newPage = () => { nb.pages.push(nbNewPage(v.ch)); save(); turnTo(nb.pages.length - 1); };
   const pageList = () => nbSections(b, (i, j) => { turnTo(i); if (j) requestAnimationFrame(() => { paper.scrollTop = j * NB_PAGE * kk(); redraw(); foot(); }); }, nb.cur);
   // input: Pencil writes (eraser tip / eraser button erase); one finger scrolls; two fingers zoom
   const lp = (e) => { const r = paper.getBoundingClientRect(), k = kk(); return [Math.round(((e.clientX - r.left + paper.scrollLeft) / k) * 4) / 4, Math.round(((e.clientY - r.top + paper.scrollTop) / k) * 4) / 4]; };
-  let cur = null, erasing = null; const touches = new Map(); let pinch = null, pan = null, tap = null;
+  let cur = null, erasing = null; const touches = new Map(); let pinch = null, pan = null, tap = null, glide = 0;
   paper.addEventListener('touchstart', (e) => { if ([...e.touches].some((t) => t.touchType === 'stylus')) e.preventDefault(); }, { passive: false });
   const liveDraw = () => { const g = lv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, lv.width, lv.height); if (!cur) return; xf(g); g.lineWidth = inkW(cur); smoothStroke(g, cur); };
   const eraseAt = (e) => {
@@ -3340,7 +3353,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
     if (e.pointerType !== 'touch') return;
     e.stopPropagation();
     if (!(ta && e.target === ta && document.activeElement === ta)) try { paper.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    touches.set(e.pointerId, [e.clientX, e.clientY]); cancelAnimationFrame(glide);
     tap = touches.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() } : null;
     if (touches.size === 1) pan = { x: e.clientX, y: e.clientY, l: paper.scrollLeft, t: paper.scrollTop };
     if (touches.size === 2) {
@@ -3367,8 +3380,13 @@ function mountNotebook(v, b, row, stage, mainPane) {
       const mx = (a[0] + c[0]) / 2 - r.left, my = (a[1] + c[1]) / 2 - r.top;
       sheet.style.width = Math.round(paper.clientWidth * z) + 'px'; sheet.style.height = Math.round((pg().h || NB_H0) * kk()) + 'px';
       const k = kk(); Object.assign(sheet.style, nbRuled(k)); if (ta) ta.style.transform = `scale(${k})`;
-      paper.scrollLeft = pinch.lx * k - mx; paper.scrollTop = pinch.ly * k - my; redraw();
-    } else if (pan) { paper.scrollLeft = pan.l - (e.clientX - pan.x); paper.scrollTop = pan.t - (e.clientY - pan.y); }
+      paper.scrollLeft = pinch.lx * k - mx; paper.scrollTop = pinch.ly * k - my; redrawSoon();
+    } else if (pan) {
+      const now = performance.now(), dt = Math.max(1, now - (pan.lt || now - 16));
+      pan.vx = 0.8 * (pan.vx || 0) + 0.2 * ((pan.lx ?? e.clientX) - e.clientX) / dt; pan.vy = 0.8 * (pan.vy || 0) + 0.2 * ((pan.ly ?? e.clientY) - e.clientY) / dt;
+      pan.lx = e.clientX; pan.ly = e.clientY; pan.lt = now;
+      paper.scrollLeft = pan.l - (e.clientX - pan.x); paper.scrollTop = pan.t - (e.clientY - pan.y);
+    }
   });
   const end = (e) => {
     if (e.pointerType === 'pen') {
@@ -3382,6 +3400,12 @@ function mountNotebook(v, b, row, stage, mainPane) {
       ta.focus({ preventScroll: true }); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch (_) { /* ignore */ }
     }
     tap = null;
+    // a flick keeps the paper gliding, slowing down like a native scroll
+    if (!touches.size && pan && !pinch && performance.now() - (pan.lt || 0) < 80 && Math.hypot(pan.vx || 0, pan.vy || 0) > 0.15) {
+      let vx = pan.vx * 16, vy = pan.vy * 16; cancelAnimationFrame(glide);
+      const step = () => { paper.scrollLeft += vx; paper.scrollTop += vy; vx *= 0.95; vy *= 0.95; if (Math.abs(vx) + Math.abs(vy) > 0.4 && !touches.size) glide = requestAnimationFrame(step); };
+      glide = requestAnimationFrame(step);
+    }
     if (touches.size < 2) pinch = null;
     if (touches.size === 1) { const [a] = [...touches.values()]; pan = { x: a[0], y: a[1], l: paper.scrollLeft, t: paper.scrollTop }; } else pan = null;
   };
