@@ -778,6 +778,7 @@ function render() {
   if (v.name === 'words') return renderWords();
   if (v.name === 'read') return renderReader();
   if (v.name === 'notes') return renderNotes();
+  if (v.name === 'nbread') return renderNbRead();
   if (v.name === 'names') return renderNames();
   if (v.name === 'settings') return renderSettings();
   if (v.name === 'word') return renderWordPage();
@@ -921,17 +922,41 @@ function oneCard(all) {
     const x = sents[Math.max(0, s0 ? sents.findIndex((y) => y.p > s0.p || (y.p === s0.p && s0.o < y.b)) : 0)];
     if (x) line.textContent = x.t.replace(/\s+/g, ' ');
   }).catch(() => {});
+  S.oneAll = all;
+  // the switch sits beside the title (grey, small) so the Read button can be big
   return h('div', { class: 'onecard' + (b ? '' : ' none') },
-    h('button', { class: 'obody', disabled: !b, onclick: () => openOne(id) }, cov,
+    h('div', { class: 'obody', role: 'button', tabindex: b ? 0 : -1, onclick: (e) => { if (b && !e.target.closest('.oswitch')) openOne(id); } }, cov,
       h('span', { class: 'otext' },
         h('span', { class: 'olbl' }, 'One sentence'),
-        h('span', { class: 'ot' }, b ? b.title : '—'),
+        h('span', { class: 'otrow' }, h('span', { class: 'ot' }, b ? b.title : '—'),
+          h('button', { class: 'oswitch', disabled: !all.length, onclick: (e) => { e.stopPropagation(); pickOneBook(all); } }, 'Switch')),
         b ? h('span', { class: 'small mute osub' }, b.chapters[ch]?.t || '') : null,
         line)),
     h('div', { class: 'oright' },
-      h('button', { class: 'primary obtn', disabled: !b, onclick: () => openOne(id) }, 'Read'),
-      h('button', { class: 'oswitch', disabled: !all.length, onclick: () => pickOneBook(all) }, 'Switch')));
+      h('button', { class: 'primary obtn', disabled: !b, onclick: () => openOne(id) }, 'Read')));
 }
+// Home: pull the page down while it is already at the top → One sentence
+(() => {
+  let y0 = null, x0 = 0, dy = 0, tip = null;
+  const ready = 90;
+  const clear = () => { y0 = null; dy = 0; if (tip) { const t = tip; tip = null; t.classList.remove('show'); setTimeout(() => t.remove(), 200); } };
+  addEventListener('touchstart', (e) => {
+    y0 = null;
+    if (S.view?.name !== 'home' || e.touches.length !== 1 || document.querySelector('.modal') || (window.scrollY || document.documentElement.scrollTop) > 0) return;
+    if (!oneBookId(S.oneAll || [])) return;
+    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX;
+  }, { passive: true });
+  addEventListener('touchmove', (e) => {
+    if (y0 == null) return;
+    const t = e.touches[0]; dy = t.clientY - y0;
+    if (Math.abs(t.clientX - x0) > Math.max(30, dy)) return clear();
+    if (dy < 12 || (window.scrollY || 0) > 0) { if (tip) tip.style.setProperty('--k', 0); return; }
+    if (!tip) { tip = h('div', { class: 'onepull' }, h('span', {}, 'One sentence')); document.body.append(tip); requestAnimationFrame(() => tip?.classList.add('show')); }
+    const k = Math.min(1, dy / ready); tip.style.setProperty('--k', k.toFixed(3)); tip.classList.toggle('ready', k >= 1);
+  }, { passive: true });
+  addEventListener('touchend', () => { if (y0 == null) return; const go1 = dy >= ready && S.view?.name === 'home'; clear(); if (go1) { const id = oneBookId(S.oneAll || []); if (id) openOne(id); } }, { passive: true });
+  addEventListener('touchcancel', clear, { passive: true });
+})();
 function pickOneBook(all) {
   const cur = oneBookId(all);
   const choose = (bid) => { saveSettings({ oneBook: { ...(settings().oneBook || {}), [LANG]: bid } }); m.remove(); render(); };
@@ -2104,7 +2129,8 @@ function renderSettings() {
         row('Shelf order', (() => { const s2 = h('select', { onchange: () => { saveSettings({ shelfOrder: s2.value }); } }, [['recent', 'Last opened'], ['added', 'Import order'], ['title', 'A–Z'], ['manual', 'Manual']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.shelfOrder || 'recent') === val) o.selected = true; return o; })); return s2; })())),
       sec('Notebook',
         row('Notebook side', segPick('nbSide', [['left', 'Left'], ['right', 'Right']], st.nbSide === 'left' ? 'left' : 'right')),
-        row('New page for each chapter', sw(!!st.nbAutoPage, (x) => saveSettings({ nbAutoPage: x })))),
+        row('New page for each chapter', sw(!!st.nbAutoPage, (x) => saveSettings({ nbAutoPage: x }))),
+        row('Typing', sw(st.nbType !== false, (x) => saveSettings({ nbType: x })))),
       sec('Appearance',
       row('Theme', (() => { const s2 = h('select', { onchange: () => { saveSettings({ theme: s2.value }); applyTheme(); render(); } }, [['light', 'Day'], ['dark', 'Night'], ['auto', 'Follow system']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.theme || 'light') === val) o.selected = true; return o; })); return s2; })()),
       row('Page colour', (() => { const s2 = h('select', { onchange: () => saveSettings({ studyBg: s2.value }) }, [['white', 'White'], ['grey', 'Light grey'], ['paper', 'Paper'], ['night', 'Night']].map(([val, t]) => { const o = h('option', { value: val }, t); if ((st.studyBg || 'white') === val) o.selected = true; return o; })); return s2; })()),
@@ -2505,7 +2531,8 @@ function inkThumb(key, sp, step) {
   g.translate(ox - sp * step, oy); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = inkColor();
   for (const st of S.ink.get(key) || []) {
     if (main ? inkPage(st, step) !== sp : st[0] >= 1000 && inkPage(st) !== sp) continue;
-    g.lineWidth = Math.max(2, inkW(st)); smoothStroke(g, st);
+    g.lineWidth = Math.max(2, inkW(st));
+    if (inkAnch(st) && pg) { pg.__step = step; const A = oneAnchor(pg, sp); g.save(); g.translate(sp * step + A.x, A.y); smoothStroke(g, st); g.restore(); } else smoothStroke(g, st);
   }
   inner.append(cv);
   box.append(inner);
@@ -2575,13 +2602,16 @@ async function renderReader() {
   v.nb = !v.poem && !isPhone() && !!b.nbOn;
   v.dual = !v.one && !v.poem && !v.nb && !!(b.ref && b.refOn);
   // the shared reading place: opened from the other mode, land on the sentence it was at
+  if (!v.one && !v.poem && b.pos?.by === 'page' && b.pos.lay && b.pos.lay !== (v.dual || v.nb ? 'dual' : 'book') && b.pos.ch === v.ch && b.pos.s && (v.sp == null || v.sp === b.pos.sp) && v.findP == null && !v.seekS) v.seekS = b.pos.s;
   if (!v.one && b.pos?.by === 'one' && b.pos.ch === v.ch && b.pos.s && (v.sp == null || v.sp === b.pos.sp) && v.findP == null) v.seekS = b.pos.s;
   const postBtn = iconBtn(ICON_POST, 'Add post-it', () => { if (Date.now() - (postBtn._lp || 0) < 600) return; v.addPostit?.(); }, { class: 'ghost icon' });
   // long-press the post-it button: paper colour, fixed or a new one each time
-  { let t = 0; postBtn.addEventListener('pointerdown', () => { clearTimeout(t); t = setTimeout(() => { postBtn._lp = Date.now(); postitColours(postBtn); }, 450); }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) postBtn.addEventListener(ev, () => clearTimeout(t)); postBtn.addEventListener('contextmenu', (e) => e.preventDefault()); }
+  { let t = 0; postBtn.addEventListener('pointerdown', () => { clearTimeout(t); t = setTimeout(() => { postBtn._lp = Date.now(); postitColours(postBtn); }, 450); }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) postBtn.addEventListener(ev, () => clearTimeout(t)); postBtn.addEventListener('contextmenu', (e) => { e.preventDefault(); if (!TOUCH_DEV && Date.now() - (postBtn._lp || 0) > 600) { postBtn._lp = Date.now(); postitColours(postBtn); } }); }
   const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow') || document.querySelector('.reader .flow'));
-  const dualBtn = b.ref && !v.poem && !v.one ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; const patch = { refOn: b.refOn }; if (b.refOn && b.nbOn) { b.nbOn = false; patch.nbOn = false; } queueWrite(v.bookId, patch); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
-  const nbBtn = !v.poem && !isPhone() ? iconBtn(ICON_NB, 'Notebook', () => { b.nbOn = !v.nb; const patch = { nbOn: b.nbOn }; if (b.nbOn && b.refOn) { b.refOn = false; patch.refOn = false; } queueWrite(v.bookId, patch); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.nb ? ' on' : '') }) : null;
+  // switching the side pane on/off re-lays the book out: land on the same words, not the same page number
+  const hereS = () => { if (v.one) return null; const r = pages.getBoundingClientRect(); for (const x of flow.querySelectorAll('p[data-p] .w')) { const q = x.getBoundingClientRect(); if (q.right > r.left + 2 && q.left < r.right) return { p: +x.closest('p').dataset.p, o: +x.dataset.o }; } return null; };
+  const dualBtn = b.ref && !v.poem && !v.one ? iconBtn(ICON_DUAL, 'Reference book', () => { v.seekS = hereS(); b.refOn = !v.dual; const patch = { refOn: b.refOn }; if (b.refOn && b.nbOn) { b.nbOn = false; patch.nbOn = false; } queueWrite(v.bookId, patch); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
+  const nbBtn = !v.poem && !isPhone() ? iconBtn(ICON_NB, 'Notebook', () => { v.seekS = hereS(); b.nbOn = !v.nb; const patch = { nbOn: b.nbOn }; if (b.nbOn && b.refOn) { b.refOn = false; patch.refOn = false; } queueWrite(v.bookId, patch); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.nb ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
   const fsBtn = fsOk ? iconBtn(ICON_FS, 'Full screen', () => { const d = document; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const el = d.documentElement; const p = (el.requestFullscreen || el.webkitRequestFullscreen).call(el); p?.catch?.(() => toast('Full screen not available here')); } }, { class: 'ghost icon' }) : null;
   const tb = topBar(`${b.title} · ${c.t}`, () => go(v.one ? { name: 'home' } : { name: 'book', id: v.bookId }), h('span', { class: 'topx' }, bmBtn, postBtn, dualBtn, nbBtn, rdBox, aa, fsBtn), !PEN_DEV());
@@ -2615,10 +2645,13 @@ async function renderReader() {
   // the top bar hides while reading; a finger (or mouse) tap in the top strip brings it back over the page for a while
   const barShow = (on) => {
     clearTimeout(v.barT);
+    if (on && !tb.classList.contains('show')) tb._shownAt = Date.now();
     tb.classList.toggle('show', on);
     if (on) v.barT = setTimeout(function hideLater() { if (document.querySelector('.rpop') || tb.matches(':hover')) { v.barT = setTimeout(hideLater, 1500); return; } tb.classList.remove('show'); }, 4000);
   };
   v.barShow = barShow;
+  // the tap that brings the bar back must not also press the button that slides in under the finger
+  for (const ev of ['click', 'pointerdown', 'pointerup', 'contextmenu']) tb.addEventListener(ev, (e) => { if (Date.now() - (tb._shownAt || 0) < 450) { e.stopPropagation(); e.preventDefault(); } }, true);
   stage.addEventListener('pointerup', (e) => {
     if (e.pointerType === 'pen') return;
     const r = stage.getBoundingClientRect();
@@ -2708,13 +2741,13 @@ async function renderReader() {
   const turn = (d) => {
     v.clearSel?.();
     const nsp = v.nsp || 1;
-    const chTurn = () => { S.chTurn = turnMode() !== 'slide' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
+    const chTurn = () => { S.chTurn = turnMode() === 'flip' && !v.noFlip ? { flow: flow.cloneNode(true), sp: v.sp, step: v.step, d, t: Date.now(), cover: chapterCover(pages, flow, v) } : null; };
     if (d > 0 && v.sp >= nsp - 1) { if (v.ch < b.chapters.length - 1) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch + 1, sp: 0, ...(v.one ? { one: true } : {}) }); } return; }
     if (d < 0 && v.sp <= 0) { if (v.ch > 0) { chTurn(); return go({ name: 'read', bookId: v.bookId, ch: v.ch - 1, sp: 1e6, ...(v.one ? { one: true } : {}) }); } return; }
     const old = v.sp;
     v.sp += d; v.spWant = v.sp;
-    if (d && turnMode() !== 'slide' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
-    else flow.style.transition = v.noFlip || !d ? 'none' : '';
+    if (d && turnMode() === 'flip' && !v.noFlip) turnAnim(pages, flow, old, v.sp, v.step, d);
+    else flow.style.transition = v.noFlip || !d || turnMode() === 'none' ? 'none' : '';
     flow.style.transform = `translateX(${-v.sp * v.step}px)`;
     // arriving from the previous/next chapter: the old page turns over onto this one, like any other page
     if (!d && S.chTurn) { const o = S.chTurn; S.chTurn = null; if (Date.now() - o.t < 5000 && v.chData) { try { chapterTurnAnim(pages, flow, v, o); } catch (e) { o.cover?.remove(); } } else o.cover?.remove(); }
@@ -2727,7 +2760,7 @@ async function renderReader() {
     v.posT = setTimeout(() => {
       if (S.view !== v) return;
       if (v.one) { const x = v.oneSents[v.sp]; b.pos = { ch: v.ch, sp: b.pos?.ch === v.ch ? (b.pos.sp || 0) : 0, by: 'one', at: Date.now(), ...(x ? { s: { p: x.p, o: x.a } } : {}) }; }
-      else { const r = pages.getBoundingClientRect(); let tok = null; for (const x of flow.querySelectorAll('p[data-p] .w')) { const q = x.getBoundingClientRect(); if (q.right > r.left + 2 && q.left < r.right) { tok = x; break; } } b.pos = { ch: v.ch, sp: v.sp, by: 'page', at: Date.now(), ...(tok ? { s: { p: +tok.closest('p').dataset.p, o: +tok.dataset.o } } : {}) }; }
+      else { const r = pages.getBoundingClientRect(); let tok = null; for (const x of flow.querySelectorAll('p[data-p] .w')) { const q = x.getBoundingClientRect(); if (q.right > r.left + 2 && q.left < r.right) { tok = x; break; } } b.pos = { ch: v.ch, sp: v.sp, by: 'page', lay: v.dual || v.nb ? 'dual' : 'book', at: Date.now(), ...(tok ? { s: { p: +tok.closest('p').dataset.p, o: +tok.dataset.o } } : {}) }; }
       queueWrite(v.bookId, { pos: b.pos });
     }, 800);
     if (v.sp >= nsp - 1) { if (!c.done) { c.done = true; queueWrite(v.bookId, { chapters: b.chapters }); } }
@@ -2745,9 +2778,12 @@ async function renderReader() {
     g.setTransform(dpr, 0, 0, dpr, (pages.offsetLeft - (v.sp || 0) * (v.step || 0)) * dpr, pages.offsetTop * dpr);
     g.lineCap = 'round'; g.lineJoin = 'round';
     g.strokeStyle = inkColor();
+    pages.__step = v.step;
+    const A = v.one ? oneAnchor(pages, v.sp || 0) : null;
     for (const st of S.ink.get(inkKey) || []) {
       if (inkPage(st, v.step) !== (v.sp || 0)) continue;
-      g.lineWidth = inkW(st); smoothStroke(g, st);
+      g.lineWidth = inkW(st);
+      if (A && inkAnch(st)) { g.save(); g.translate((v.sp || 0) * (v.step || 0) + A.x, A.y); smoothStroke(g, st); g.restore(); } else smoothStroke(g, st);
     }
   };
   v.redrawInk = () => { redrawInk(); v.refRedraw?.(); };
@@ -2759,9 +2795,10 @@ async function renderReader() {
   mainPane.addEventListener('touchmove', (e) => { if (stylus(e) && !onBtn(e)) e.preventDefault(); }, { passive: false });
   const eraseAt = (e) => {
     const r = pages.getBoundingClientRect();
-    const x = e.clientX - r.left + v.sp * v.step, y = e.clientY - r.top, R = 14;
+    const x0 = e.clientX - r.left + v.sp * v.step, y0 = e.clientY - r.top, R = 14;
+    const A = v.one ? oneAnchor(pages, v.sp || 0) : null;
     const all = S.ink.get(inkKey) || [];
-    const hit = all.filter((st) => { if (inkPage(st, v.step) !== (v.sp || 0)) return false; for (let i = 1; i < st.length; i += 2) if (Math.abs(st[i] - x) < R && Math.abs(st[i + 1] - y) < R) return true; return false; });
+    const hit = all.filter((st) => { if (inkPage(st, v.step) !== (v.sp || 0)) return false; const an = A && inkAnch(st), x = an ? x0 - v.sp * v.step - A.x : x0, y = an ? y0 - A.y : y0; for (let i = 1; i < st.length; i += 2) if (Math.abs(st[i] - x) < R && Math.abs(st[i + 1] - y) < R) return true; return false; });
     if (!hit.length) return;
     const gone = new Set(hit);
     S.ink.set(inkKey, all.filter((st) => !gone.has(st)));
@@ -2771,22 +2808,24 @@ async function renderReader() {
     if (saved) erasing.saved = true;
     redrawInk();
   };
-  const liveOff = () => [v.sp * v.step - pages.offsetLeft, pages.offsetTop];
+  let anc = null; // the sentence corner a one-sentence stroke is measured from
+  const liveOff = () => anc ? [-pages.offsetLeft - anc.x, pages.offsetTop + anc.y] : [v.sp * v.step - pages.offsetLeft, pages.offsetTop];
   mainPane.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'pen' || onBtn(e)) return;
     e.preventDefault(); getSelection()?.removeAllRanges(); stage.classList.add('pen');
     if (v.eraser || (e.buttons & 32)) { erasing = []; eraseAt(e); return; }
     try { mainPane.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or lost pointer */ }
     const r = pages.getBoundingClientRect();
-    cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))) + 1000 * ((v.sp || 0) + 1), Math.round(e.clientX - r.left + v.sp * v.step), Math.round(e.clientY - r.top)];
+    pages.__step = v.step; anc = v.one ? oneAnchor(pages, v.sp || 0) : null;
+    cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))) + 1000 * ((v.sp || 0) + 1) + (anc ? 500 : 0), anc ? Math.round(e.clientX - r.left - anc.x) : Math.round(e.clientX - r.left + v.sp * v.step), Math.round(e.clientY - r.top - (anc ? anc.y : 0))];
     const [ox, oy] = liveOff(); live.draw(cur, ox, inkColor(), null, null, oy);
   });
   mainPane.addEventListener('pointermove', (e) => {
     if (erasing && e.pointerType === 'pen') { e.preventDefault(); eraseAt(e); return; }
     if (!cur || e.pointerType !== 'pen') return;
     e.preventDefault();
-    const r = pages.getBoundingClientRect(), o = v.sp * v.step;
-    const xy = (ev) => [Math.round((ev.clientX - r.left + o) * 4) / 4, Math.round((ev.clientY - r.top) * 4) / 4];
+    const r = pages.getBoundingClientRect(), o = anc ? -anc.x : v.sp * v.step, oy0 = anc ? anc.y : 0;
+    const xy = (ev) => [Math.round((ev.clientX - r.left + o) * 4) / 4, Math.round((ev.clientY - r.top - oy0) * 4) / 4];
     for (const ev of penSamples(e)) {
       const [x, y] = xy(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1];
       if (Math.abs(x - lx) + Math.abs(y - ly) < 0.75) continue;
@@ -2856,7 +2895,7 @@ async function renderReader() {
     if (e.pointerType === 'touch' || e.pointerType === 'mouse') stage.classList.remove('pen');
     if (e.pointerType === 'touch') { sx = e.clientX; sy = e.clientY; st = Date.now(); }
     curlD = 0; curlAt = null;
-    if ((e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0)) && turnMode() !== 'slide' && !v.eraser && !v.dual && !v.poem && !e.target.closest?.('.rref,.rnote,.rnb')) {
+    if ((e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button === 0)) && turnMode() === 'flip' && !v.eraser && !v.dual && !v.poem && !e.target.closest?.('.rref,.rnote,.rnb')) {
       const r = stage.getBoundingClientRect(), x = e.clientX - r.left, zone = Math.min(170, r.width * 0.18);
       const two = pages.clientWidth >= 760;
       if (x > r.width - zone && v.sp < (v.nsp || 1) - 1) curlD = 1;
@@ -2918,7 +2957,15 @@ async function renderReader() {
 // the stroke being written is redrawn whole on its own layer each frame (clean edges), with the pen's predicted next points to cut lag
 // handwriting strokes: [w, x, y, x, y, …]; w = width×10, plus 1000×(page+1) when the stroke knows its page
 // (main book pages: the Pencil writes anywhere on the screen, margins included, so x alone can't tell the page)
-const inkW = (st) => (st[0] % 1000) / 10;
+const inkW = (st) => (st[0] % 1000 % 500) / 10;
+// one-sentence mode: strokes tagged +500 are kept relative to the sentence's top-left corner, so they stay beside it when the page width changes (notebook on/off, rotation)
+const inkAnch = (st) => st[0] % 1000 >= 500;
+function oneAnchor(pages, sp) {
+  const fl = pages?.querySelector(':scope > .flow'), p = fl?.querySelectorAll(':scope > .opage')[sp]?.querySelector('p');
+  if (!p) return { x: 0, y: 0 };
+  const fr = fl.getBoundingClientRect(), r = p.getBoundingClientRect(), step = pages.__step || 0;
+  return { x: r.left - fr.left - sp * step, y: r.top - pages.getBoundingClientRect().top };
+}
 const inkPage = (st, step) => (st[0] >= 1000 ? Math.floor(st[0] / 1000) - 1 : Math.max(0, Math.floor(st[1] / (step || 1))));
 function makeLive(host) {
   const cv = h('canvas', { class: 'live' });
@@ -3137,7 +3184,9 @@ function mountPostits(v, b, stage) {
 
 // ---------- Notebook: one per book, beside the book (left or right), Pencil only ----------
 // pages: b.nb {pages:[{id, ch, t, h}], cur, marks:[pageId], lastCh}; strokes live in S.ink under `${bookId}-nb-${pageId}` (logical units, page width NB_W)
-const NB_W = 600, NB_H0 = 850, NB_LINE = 34;
+const NB_W = 600, NB_H0 = 850, NB_LINE = 34, NB_PAGE = 850; // NB_PAGE = one read page (25 lines): a darker line marks it while writing
+const ICON_NBNEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M12 11v6M9 14h6"/></svg>';
+const nbRuled = (k) => ({ backgroundSize: `100% ${(NB_PAGE * k).toFixed(2)}px, 100% ${(NB_LINE * k).toFixed(2)}px`, backgroundPosition: `0 ${(-7 * k).toFixed(2)}px, 0 ${(-7 * k).toFixed(2)}px` }); // lines sit just under typed text
 const ICON_NB = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3.5" width="13" height="17" rx="1.5"/><path d="M4 7h3M4 12h3M4 17h3M10 8h6M10 11.5h6"/></svg>';
 const ICON_SWAP = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h12l-3-3M17 17H5l3 3"/></svg>';
 const nbKey = (bookId, pg) => `${bookId}-nb-${pg.id}`;
@@ -3161,6 +3210,22 @@ function mountNotebook(v, b, row, stage, mainPane) {
   const key = () => nbKey(v.bookId, pg());
   let z = 1;
   const sheet = h('div', { class: 'nbsheet' });
+  // typing: a finger / mouse tap puts the caret on the page; the Pencil never types (Settings → Notebook → Typing turns it off)
+  const typeOk = settings().nbType !== false;
+  const ta = typeOk ? h('textarea', { class: 'nbtxt', spellcheck: 'false', 'aria-label': 'Notebook text' }) : null;
+  if (ta) {
+    sheet.append(ta);
+    let tT = 0;
+    ta.addEventListener('input', () => {
+      // how tall the typed text is (the box itself is the whole page, so measure it collapsed)
+      const hh = ta.style.height; ta.style.height = '0px'; const th = ta.scrollHeight; ta.style.height = hh;
+      pg().text = ta.value; pg().th = th;
+      if (th > (pg().h || NB_H0) - NB_LINE) { pg().h = Math.ceil((th + NB_LINE * 2) / (NB_PAGE / 2)) * (NB_PAGE / 2); fit(); }
+      clearTimeout(tT); tT = setTimeout(save, 700);
+    });
+    ta.addEventListener('blur', () => { clearTimeout(tT); save(); });
+    ta.addEventListener('keydown', (e) => e.stopPropagation());
+  }
   const paper = h('div', { class: 'nbpaper' }, sheet);
   const cv = h('canvas', { class: 'nbink' }), lv = h('canvas', { class: 'nbink' });
   const pgLabel = h('button', { class: 'pg nbpg', onclick: () => pageList() });
@@ -3168,7 +3233,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
   const footEl = h('div', { class: 'rfoot nbfoot' },
     iconBtn(ICON_SWAP, 'Swap sides', () => { const sd = settings().nbSide === 'left' ? 'right' : 'left'; saveSettings({ nbSide: sd }); stage.classList.toggle('nbleft', sd === 'left'); requestAnimationFrame(() => { v.relayout?.(); fit(); }); }, { class: 'ghost icon nbswap' }),
     iconBtn(ICON_PREV, 'Previous notebook page', () => turnTo(nb.cur - 1)), pgLabel, iconBtn(ICON_NEXT, 'Next notebook page', () => turnTo(nb.cur + 1)),
-    h('span', { class: 'nbright' }, mark, h('button', { class: 'nbnew', onclick: () => newPage() }, 'New page')));
+    h('span', { class: 'nbright' }, mark, h('button', { class: 'nbnew', onclick: () => newPage(), title: 'New page' }, (() => { const i = h('span', { class: 'nbnewi' }); i.innerHTML = ICON_NBNEW; return i; })(), h('span', {}, 'New page'))));
   const grip = h('div', { class: 'nbgrip', 'aria-label': 'Resize notebook' }, h('i'));
   const pane = h('div', { class: 'rpane rnb' }, paper, cv, lv, grip, footEl);
   row.append(pane);
@@ -3184,8 +3249,8 @@ function mountNotebook(v, b, row, stage, mainPane) {
     const k = kk();
     sheet.style.width = Math.round(paper.clientWidth * z) + 'px';
     sheet.style.height = Math.round((pg().h || NB_H0) * k) + 'px';
-    sheet.style.backgroundSize = `100% ${(NB_LINE * k).toFixed(2)}px`;
-    sheet.style.backgroundPosition = `0 ${(NB_LINE * k * 2).toFixed(2)}px`;
+    Object.assign(sheet.style, nbRuled(k));
+    if (ta) { if (ta.value !== (pg().text || '')) ta.value = pg().text || ''; ta.style.height = (pg().h || NB_H0) + 'px'; ta.style.transform = `scale(${k})`; }
     const dpr = window.devicePixelRatio || 1;
     for (const c of [cv, lv]) { c.style.left = paper.offsetLeft + 'px'; c.style.top = paper.offsetTop + 'px'; c.style.width = paper.clientWidth + 'px'; c.style.height = paper.clientHeight + 'px'; c.width = Math.round(paper.clientWidth * dpr); c.height = Math.round(paper.clientHeight * dpr); }
     redraw();
@@ -3207,7 +3272,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
   };
   // input: Pencil writes (eraser tip / eraser button erase); one finger scrolls; two fingers zoom
   const lp = (e) => { const r = paper.getBoundingClientRect(), k = kk(); return [Math.round(((e.clientX - r.left + paper.scrollLeft) / k) * 4) / 4, Math.round(((e.clientY - r.top + paper.scrollTop) / k) * 4) / 4]; };
-  let cur = null, erasing = null; const touches = new Map(); let pinch = null, pan = null;
+  let cur = null, erasing = null; const touches = new Map(); let pinch = null, pan = null, tap = null;
   paper.addEventListener('touchstart', (e) => { if ([...e.touches].some((t) => t.touchType === 'stylus')) e.preventDefault(); }, { passive: false });
   const liveDraw = () => { const g = lv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, lv.width, lv.height); if (!cur) return; xf(g); g.lineWidth = inkW(cur); smoothStroke(g, cur); };
   const eraseAt = (e) => {
@@ -3218,14 +3283,16 @@ function mountNotebook(v, b, row, stage, mainPane) {
   paper.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'pen') {
       e.preventDefault(); e.stopPropagation(); v.lastPen = Date.now(); stage.classList.add('pen');
+      if (ta && document.activeElement === ta) ta.blur();
       try { paper.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
       if (v.eraser || (e.buttons & 32)) { erasing = []; eraseAt(e); return; }
       cur = [Math.round(10 * (1 + 1.6 * (e.pressure || 0.5))), ...lp(e)]; liveDraw(); return;
     }
     if (e.pointerType !== 'touch') return;
     e.stopPropagation();
-    try { paper.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    if (!(ta && e.target === ta && document.activeElement === ta)) try { paper.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
     touches.set(e.pointerId, [e.clientX, e.clientY]);
+    tap = touches.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() } : null;
     if (touches.size === 1) pan = { x: e.clientX, y: e.clientY, l: paper.scrollLeft, t: paper.scrollTop };
     if (touches.size === 2) {
       const [a, c] = [...touches.values()], r = paper.getBoundingClientRect();
@@ -3240,7 +3307,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
       for (const ev of penSamples(e)) { const [x, y] = lp(ev), lx = cur[cur.length - 2], ly = cur[cur.length - 1]; if (Math.abs(x - lx) + Math.abs(y - ly) < 0.75 / kk()) continue; cur.push(x, y); }
       const yl = cur[cur.length - 1];
       // continuous writing: the page grows as you reach its bottom
-      if (yl > (pg().h || NB_H0) - 120) { pg().h = (pg().h || NB_H0) + 400; fit(); save(); }
+      if (yl > (pg().h || NB_H0) - 120) { pg().h = (pg().h || NB_H0) + NB_PAGE / 2; fit(); save(); }
       liveDraw(); return;
     }
     if (!touches.has(e.pointerId)) return;
@@ -3250,7 +3317,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
       z = Math.max(1, Math.min(3, pinch.z0 * (Math.hypot(a[0] - c[0], a[1] - c[1]) / pinch.d)));
       const mx = (a[0] + c[0]) / 2 - r.left, my = (a[1] + c[1]) / 2 - r.top;
       sheet.style.width = Math.round(paper.clientWidth * z) + 'px'; sheet.style.height = Math.round((pg().h || NB_H0) * kk()) + 'px';
-      const k = kk(); sheet.style.backgroundSize = `100% ${(NB_LINE * k).toFixed(2)}px`; sheet.style.backgroundPosition = `0 ${(NB_LINE * k * 2).toFixed(2)}px`;
+      const k = kk(); Object.assign(sheet.style, nbRuled(k)); if (ta) ta.style.transform = `scale(${k})`;
       paper.scrollLeft = pinch.lx * k - mx; paper.scrollTop = pinch.ly * k - my; redraw();
     } else if (pan) { paper.scrollLeft = pan.l - (e.clientX - pan.x); paper.scrollTop = pan.t - (e.clientY - pan.y); }
   });
@@ -3261,6 +3328,11 @@ function mountNotebook(v, b, row, stage, mainPane) {
       S.ink.set(key(), (S.ink.get(key()) || []).concat([st])); S.undo.push({ ink: key(), changes: [], label: 'Ink' }); saveInk(key()); redraw(); refreshUndo(); return;
     }
     touches.delete(e.pointerId);
+    // a still finger tap = start typing (caret at the end of the text unless the page is already being typed on)
+    if (tap && tap.id === e.pointerId && e.type === 'pointerup' && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8 && Date.now() - tap.t < 450 && ta && document.activeElement !== ta) {
+      ta.focus({ preventScroll: true }); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch (_) { /* ignore */ }
+    }
+    tap = null;
     if (touches.size < 2) pinch = null;
     if (touches.size === 1) { const [a] = [...touches.values()]; pan = { x: a[0], y: a[1], l: paper.scrollLeft, t: paper.scrollTop }; } else pan = null;
   };
@@ -3354,8 +3426,8 @@ async function mountRef(v, b, row, stage) {
     place(0);
   };
   const place = (d, old) => {
-    if (d && turnMode() !== 'slide') turnAnim(pages, flow, old, st.sp, st.step, d);
-    else flow.style.transition = d ? '' : 'none';
+    if (d && turnMode() === 'flip') turnAnim(pages, flow, old, st.sp, st.step, d);
+    else flow.style.transition = d && turnMode() === 'slide' ? '' : 'none';
     flow.style.transform = `translateX(${-st.sp * st.step}px)`;
     pgLabel.textContent = `${st.sp + 1} / ${st.nsp}`;
     redraw();
@@ -4003,6 +4075,12 @@ function sharedPage(pages, mode, allowTwo) {
     if (x.cw >= 200) cw = Math.min(cw, x.cw);
     if (x.h >= 200) H = Math.min(H, x.h);
   }
+  // book beside the notebook / reference: one page of exactly the size a page has in the two-page book, so the text keeps its lines and page breaks
+  if (/^dual(:|$)/.test(mode) && !two) {
+    const bm = mode.replace(/^dual/, 'book'); let bc = Infinity, bh = Infinity;
+    for (const [k, x] of Object.entries(all)) { if (!k.endsWith(':' + bm) || !x || now - (x.t || 0) > 30 * 864e5) continue; if (x.cw >= 200) bc = Math.min(bc, x.cw); if (x.h >= 200) bh = Math.min(bh, x.h); }
+    if (bc < Infinity && bc <= avW && bh <= avH) { cw = bc; H = bh; }
+  }
   const W = two ? cw * 2 + gap : cw;
   if (W < avW - 1 || H < avH - 1) { pages.style.flex = 'none'; pages.style.width = W + 'px'; pages.style.height = H + 'px'; pages.style.marginLeft = pages.style.marginRight = 'auto'; }
   return { W, H, two, gap };
@@ -4065,7 +4143,7 @@ function readerSettings(anchor) {
         h('button', { class: 'aaswb' + (r.bg === v2 ? ' on' : ''), 'aria-label': t, onclick: () => pick('bg', v2) }, h('i', { style: `background:${c}` }), h('span', {}, t))))),
       h('div', { class: 'aarow aatwo' },
         h('div', {}, h('span', { class: 'lbl' }, 'Line spacing'), seg('lh', [['tight', 'Tight'], ['normal', 'Normal'], ['loose', 'Loose']])),
-        h('div', {}, h('span', { class: 'lbl' }, 'Page turn'), seg('turn', [['flip', 'Book'], ['slide', 'Slide']]))),
+        h('div', {}, h('span', { class: 'lbl' }, 'Page turn'), seg('turn', [['flip', 'Book'], ['slide', 'Slide'], ['none', 'Instant']]))),
       h('div', { class: 'aarow' }, h('span', { class: 'lbl' }, 'Level highlights'), h('div', { class: 'aachips' }, GROUPS.filter((g) => g.key !== 'X').map((G) =>
         h('button', { class: 'aachip lv' + G.key + (r.hl?.[G.key] ? ' on' : ''), 'aria-pressed': String(!!r.hl?.[G.key]), onclick: () => { save({ hl: { ...rset().hl, [G.key]: !rset().hl?.[G.key] } }); redraw(); } }, h('i'), G.label)))),
     ];
@@ -4381,32 +4459,159 @@ function renderNotes() {
   $app.append(topBar(b.title, () => go({ name: 'book', id: v.bookId })));
   const items = notesOf(v.bookId);
   const nc = items.filter((n) => n.c).length;
-  const T = v.tags = { hl: true, cm: true, ink: true, post: true, orig: true, ref: true, ...(v.tags || {}) };
-  const extra = notebookItems().filter((x) => x.bookId === v.bookId && T[x.kind] && (x.ref ? T.ref : T.orig) && (v.ch == null || (!x.ref && x.ch === v.ch)));
+  const T = v.tags = { nb: true, hl: true, cm: true, ink: true, post: true, orig: true, ref: true, ...(v.tags || {}) };
+  // the notebook is one thing of its own; page handwriting and post-its are listed apart from it
+  const extra = notebookItems().filter((x) => x.bookId === v.bookId && !x.nb && (x.ref ? T.ref : T.orig) && (v.ch == null || (!x.ref && x.ch === v.ch)));
   const hasRef = items.some((n) => n.ref) || extra.some((x) => x.ref);
-  const shown = items.filter((n) => (n.c ? T.cm : T.hl) && (n.ref ? T.ref : T.orig) && (v.ch == null || (!n.ref && n.ch === v.ch)));
+  const inCh = (n) => (n.ref ? T.ref : T.orig) && (v.ch == null || (!n.ref && n.ch === v.ch));
+  const hls = items.filter((n) => !n.c && inCh(n)), cms = items.filter((n) => n.c && inCh(n));
+  const inks = extra.filter((x) => x.kind === 'ink'), posts = extra.filter((x) => x.kind === 'post');
+  const nbHas = nbHasContent(b);
   const chSel = h('select', { onchange: () => { v.ch = chSel.value === '' ? null : +chSel.value; render(); } }, h('option', { value: '' }, 'All chapters'), ...b.chapters.map((c, i) => { const o = h('option', { value: i }, `${ROMAN(i + 1)} · ${c.t}`); if (v.ch === i) o.selected = true; return o; }));
   const tag = (k, t) => h('button', { class: 'tag' + (T[k] ? ' on' : ''), onclick: () => { T[k] = !T[k]; render(); } }, t);
   const side = h('div', { class: 'nside' }, h('p', { class: 'small mute' }, b.title), h('h1', {}, 'Notes'), h('p', { class: 'mute' }, `${items.length} highlights / ${nc} with comments`),
-    h('div', { class: 'tags2' }, tag('hl', 'Highlights'), tag('cm', 'Comments'), tag('ink', 'Handwriting'), tag('post', 'Post-its')),
+    h('div', { class: 'tags2' }, nbHas ? tag('nb', 'Notebook') : null, tag('hl', 'Highlights'), tag('cm', 'Comments'), tag('ink', 'Handwriting'), tag('post', 'Post-its')),
     hasRef || b.ref ? h('div', { class: 'tags2' }, tag('orig', 'Original'), tag('ref', 'Reference')) : null,
     chSel);
   const main = h('div', { class: 'nmain' });
-  const groups = new Map();
-  for (const n of shown) { const g = n.ref ? 'r|' + (n.gone ? 1 : 0) + '|' + (n.rt || '') + '|' + String(n.ch).padStart(4, '0') : 'o|' + String(n.ch).padStart(4, '0'); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(n); }
-  const xg = new Map();
-  for (const x of extra) { const g = x.ref ? 'r|' + (x.old ? 1 : 0) + '|' + (x.old ? '' : (b.ref?.title || '')) + '|' + String(x.ch).padStart(4, '0') : 'o|' + String(x.ch).padStart(4, '0'); if (!groups.has(g)) groups.set(g, []); if (!xg.has(g)) xg.set(g, []); xg.get(g).push(x); }
-  for (const g of [...groups.keys()].sort()) {
-    const list = groups.get(g), n0 = list[0] || xg.get(g)[0], isRef = g[0] === 'r';
-    const old = isRef && g.split('|')[1] === '1';
-    main.append(h('h2', {}, isRef ? `${old ? 'Old reference' : 'Reference'} · ${n0.rct || n0.ch + 1}` : `${ROMAN(n0.ch + 1)} · ${b.chapters[n0.ch]?.t || ''}`));
-    for (const n of list.sort((a, b2) => a.p1 - b2.p1 || a.s - b2.s)) main.append(noteCard(v.bookId, n, false));
-    const xs = xg.get(g); if (xs?.length) main.append(h('div', { class: 'nbgrid' }, ...xs.sort((a, b2) => a.sp - b2.sp).map(nbCard)));
+  const chHead = (n) => n.ref ? `${n.gone || n.old ? 'Old reference' : 'Reference'} · ${n.rct || n.ch + 1}` : `${ROMAN(n.ch + 1)} · ${b.chapters[n.ch]?.t || ''}`;
+  const gkey = (n) => (n.ref ? 'r|' + (n.gone || n.old ? 1 : 0) + '|' + String(n.ch).padStart(4, '0') : 'o|' + String(n.ch).padStart(4, '0'));
+  const byCh = (list) => { const g = new Map(); for (const n of list) { const k = gkey(n); if (!g.has(k)) g.set(k, []); g.get(k).push(n); } return [...g.keys()].sort().map((k) => g.get(k)); };
+  const section = (title, count, body) => main.append(h('section', { class: 'nsec' }, h('h2', { class: 'nsech' }, h('span', {}, title), h('span', { class: 'mute small' }, String(count))), body));
+  let any = false;
+  if (T.nb && nbHas && v.ch == null) { any = true; section('Notebook', b.nb.pages.length, nbBookCard(b)); }
+  for (const [k, list, title] of [['hl', hls, 'Highlights'], ['cm', cms, 'Comments']]) {
+    if (!T[k] || !list.length) continue; any = true;
+    const box = h('div', {});
+    for (const grp of byCh(list)) { box.append(h('h3', { class: 'nchh' }, chHead(grp[0]))); for (const n of grp.sort((a, b2) => a.p1 - b2.p1 || a.s - b2.s)) box.append(noteCard(v.bookId, n, false)); }
+    section(title, list.length, box);
   }
-  if (!shown.length && !extra.length) main.append(h('p', { class: 'mute' }, '—'));
+  for (const [k, list, title] of [['ink', inks, 'Handwriting'], ['post', posts, 'Post-its']]) {
+    if (!T[k] || !list.length) continue; any = true;
+    const box = h('div', {});
+    for (const grp of byCh(list)) { box.append(h('h3', { class: 'nchh' }, chHead(grp[0]))); box.append(h('div', { class: 'nbgrid' }, ...grp.sort((a, b2) => a.sp - b2.sp).map(nbCard))); }
+    section(title, list.length, box);
+  }
+  if (!any) main.append(h('p', { class: 'mute' }, '—'));
   $app.append(h('div', { class: 'wrap notes' }, side, main));
 }
-
+// ---------- the notebook as a book of its own: pages of NB_PAGE units, two side by side when there is room ----------
+function nbHasContent(b) { const bid = nbBookId(b); return !!b?.nb?.pages?.some((p) => (p.text || '').trim() || (S.ink.get(nbKey(bid, p)) || []).length); }
+function nbBookId(b) { for (const [id, x] of S.books) if (x === b) return id; return b.id; }
+function nbSheets(b) {
+  const out = [];
+  (b.nb?.pages || []).forEach((p, pi) => { const n = Math.max(1, Math.ceil((p.h || NB_H0) / NB_PAGE - 0.02)); for (let j = 0; j < n; j++) out.push({ pi, j, p }); });
+  // the last sheets of a page that hold nothing are left out (the page grew ahead of the pen)
+  const bid = nbBookId(b);
+  return out.filter((x) => {
+    if (x.j === 0) return true;
+    const y0 = x.j * NB_PAGE, y1 = y0 + NB_PAGE, st = S.ink.get(nbKey(bid, x.p)) || [];
+    const lastY = Math.max(0, ...st.map((s2) => { let m = 0; for (let i = 2; i < s2.length; i += 2) m = Math.max(m, s2[i]); return m; }));
+    const textLines = (x.p.text || '').split('\n').length; // rough: a typed line per row (wrapped lines are checked by the viewer)
+    return lastY > y0 || (textLines + 1) * NB_LINE > y0 || (x.p.th || 0) > y0;
+  });
+}
+function nbStrokePath(st) {
+  const n = (st.length - 1) / 2, f = (x) => Math.round(x * 10) / 10;
+  if (n === 1) return `M${f(st[1])} ${f(st[2])}l.1 0`;
+  let d = `M${f(st[1])} ${f(st[2])}`;
+  for (let i = 1; i < n - 1; i++) { const x = st[1 + 2 * i], y = st[2 + 2 * i], nx = st[3 + 2 * i], ny = st[4 + 2 * i]; d += `Q${f(x)} ${f(y)} ${f((x + nx) / 2)} ${f((y + ny) / 2)}`; }
+  return d + `L${f(st[st.length - 2])} ${f(st[st.length - 1])}`;
+}
+// one sheet, drawn at NB_W × NB_PAGE units (scale it with a transform)
+function nbSheetEl(b, sh, marked) {
+  const bid = nbBookId(b), y0 = sh.j * NB_PAGE;
+  const el = h('div', { class: 'nbsin' });
+  if (sh.p.text) el.append(h('div', { class: 'nbtext', style: `top:${-y0}px` }, sh.p.text));
+  const strokes = (S.ink.get(nbKey(bid, sh.p)) || []).filter((st) => { for (let i = 2; i < st.length; i += 2) if (st[i] > y0 - 20 && st[i] < y0 + NB_PAGE + 20) return true; return false; });
+  if (strokes.length) {
+    const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 ${y0} ${NB_W} ${NB_PAGE}`); svg.setAttribute('class', 'nbsvg');
+    for (const st of strokes) { const pth = document.createElementNS(NS, 'path'); pth.setAttribute('d', nbStrokePath(st)); pth.setAttribute('stroke-width', inkW(st)); svg.append(pth); }
+    el.append(svg);
+  }
+  if (marked && sh.j === 0) el.append(h('i', { class: 'nbsrib' }));
+  return el;
+}
+function nbBookCard(b) {
+  const nb = b.nb, sheets = nbSheets(b), bid = nbBookId(b);
+  const W = 150, sc = W / NB_W;
+  const pic = h('div', { class: 'nbcover', style: `width:${W}px;height:${Math.round(NB_PAGE * sc)}px` });
+  const sh = nbSheetEl(b, sheets[0], nb.marks?.includes(sheets[0].p.id)); sh.style.transform = `scale(${sc})`; pic.append(sh);
+  const open = () => go({ name: 'nbread', bookId: bid, at: 0 });
+  const marks = (nb.marks || []).map((id) => nb.pages.findIndex((p) => p.id === id)).filter((i) => i >= 0).sort((a, c) => a - c);
+  return h('div', { class: 'nbbook' },
+    h('button', { class: 'nbbpic', onclick: open, 'aria-label': 'Open notebook' }, h('div', { class: 'nbstack' }), pic),
+    h('div', { class: 'nbbinfo' },
+      h('div', { class: 'nbbt' }, 'Notebook'),
+      h('div', { class: 'mute small' }, `${sheets.length} pages`),
+      marks.length ? h('div', { class: 'nbbmarks' }, ...marks.map((pi) => h('button', { class: 'nbbm', onclick: () => go({ name: 'nbread', bookId: bid, at: sheets.findIndex((x) => x.pi === pi) }) }, h('i', { class: 'nbrib' }), `p. ${sheets.findIndex((x) => x.pi === pi) + 1}`))) : null,
+      h('div', { class: 'nbbbtns' }, h('button', { class: 'primary', onclick: open }, 'Open'))));
+}
+const ICON_PEN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/><path d="M14.5 6.5l3 3"/></svg>';
+function renderNbRead() {
+  const v = S.view, b = S.books.get(v.bookId);
+  if (!b || !b.nb) return go({ name: 'notes', bookId: v.bookId });
+  const nb = nbState(b), sheets = nbSheets(b);
+  const writeBtn = !isPhone() && !b.kind?.startsWith?.('poem') ? iconBtn(ICON_PEN, 'Write in notebook', () => { const sh = sheets[Math.min(sheets.length - 1, v.at || 0)]; nbOpen({ nb: sh.p.id, sp: sh.pi, bookId: v.bookId }); }, { class: 'ghost icon' }) : null;
+  $app.append(topBar(`${b.title} · Notebook`, () => go({ name: 'notes', bookId: v.bookId }), h('span', { class: 'topx' }, writeBtn)));
+  const stage = h('div', { class: `reader nbview bg-${rbg()}` });
+  const flow = h('div', { class: 'flow nbflow' });
+  const pages = h('div', { class: 'pages' }, flow);
+  const pgLabel = h('button', { class: 'pg nbpg', onclick: () => list() });
+  const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page', () => turn(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => turn(1)));
+  stage.append(h('div', { class: 'rrow' }, h('div', { class: 'rpane' }, pages, foot)));
+  $app.append(stage);
+  let two = false, step = 0, sp = 0;
+  const nsp = () => (two ? Math.ceil(sheets.length / 2) : sheets.length);
+  const layout = () => {
+    if (S.view !== v || !pages.isConnected) return;
+    pages.style.maxWidth = isPortrait() ? '740px' : ''; pages.style.width = isPortrait() ? 'calc(100% - 24px)' : ''; pages.style.alignSelf = isPortrait() ? 'center' : ''; pages.style.marginLeft = pages.style.marginRight = isPortrait() ? 'auto' : '';
+    const W = pages.clientWidth, H = pages.clientHeight, gap = 64;
+    if (W < 80 || H < 80) return;
+    two = W >= 760;
+    const cw = two ? Math.floor((W - gap) / 2) : W;
+    step = W + gap;
+    const sc = Math.min(cw / NB_W, H / NB_PAGE);
+    flow.style.width = W + 'px'; flow.style.height = H + 'px';
+    flow.replaceChildren(...sheets.map((sh, i) => {
+      const spr = two ? Math.floor(i / 2) : i, col = two ? i % 2 : 0;
+      const el = nbSheetEl(b, sh, nb.marks.includes(sh.p.id));
+      el.style.transform = `scale(${sc})`;
+      el.style.left = Math.round((cw - NB_W * sc) / 2) + 'px'; el.style.top = Math.round((H - NB_PAGE * sc) / 2) + 'px';
+      return h('div', { class: 'nbsh', style: `left:${spr * step + col * (cw + gap)}px;width:${cw}px;height:${H}px` }, el);
+    }));
+    sp = Math.max(0, Math.min(nsp() - 1, two ? Math.floor((v.at || 0) / 2) : v.at || 0));
+    place(0);
+  };
+  const place = (d, old) => {
+    if (d && turnMode() === 'flip') turnAnim(pages, flow, old, sp, step, d);
+    else flow.style.transition = d && turnMode() === 'slide' ? '' : 'none';
+    flow.style.transform = `translateX(${-sp * step}px)`;
+    const a = two ? sp * 2 : sp, z = two ? Math.min(sheets.length, a + 2) : a + 1;
+    pgLabel.textContent = (z > a + 1 ? `${a + 1}–${z}` : `${a + 1}`) + ` / ${sheets.length}`;
+  };
+  const turn = (d) => { const n = sp + d; if (n < 0 || n >= nsp()) return; const old = sp; sp = n; v.at = two ? sp * 2 : sp; place(d, old); };
+  const list = () => {
+    const m = modal([h('h2', {}, 'Notebook'), h('div', { class: 'nblist' }, sheets.map((sh, i) => sh.j ? null : h('button', { class: 'nbli', onclick: () => { m.remove(); v.at = i; layout(); } },
+      h('span', {}, `p. ${i + 1}`), nb.marks.includes(sh.p.id) ? h('span', { class: 'nbrib' }) : null, h('span', { class: 'small mute' }, sh.p.ch != null ? (b.chapters[sh.p.ch]?.t || '') : '')))),
+    h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Close'))]);
+  };
+  // finger: swipe or tap the outer edges; mouse: click the edges; keys ← →
+  let sw = null;
+  pages.addEventListener('pointerdown', (e) => { sw = { x: e.clientX, y: e.clientY, t: Date.now() }; });
+  pages.addEventListener('pointerup', (e) => {
+    if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y; const s0 = sw; sw = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2 && Date.now() - s0.t < 800) return turn(dx < 0 ? 1 : -1);
+    if (Math.hypot(dx, dy) < 8) { const r = pages.getBoundingClientRect(), x = e.clientX - r.left; if (x < r.width * 0.2) turn(-1); else if (x > r.width * 0.8) turn(1); }
+  });
+  document.onkeydown = (ev) => {
+    if (S.view !== v || ev.target.closest?.('input,textarea,select') || document.querySelector('.modal')) return;
+    if (['ArrowRight', 'PageDown', ' '].includes(ev.key)) { ev.preventDefault(); turn(1); } else if (['ArrowLeft', 'PageUp'].includes(ev.key)) { ev.preventDefault(); turn(-1); }
+  };
+  new ResizeObserver(() => { const at = v.at; layout(); v.at = at; }).observe(pages);
+  requestAnimationFrame(layout);
+}
 // ---------- notebook: kept handwriting pages and post-its, outside the book ----------
 function inkKeyParts(key) {
   let m = key.match(/^(.*)-pn-(\d+)$/); if (m) return { bookId: m[1], ref: false, pn: true, ch: +m[2] };
@@ -4473,8 +4678,8 @@ function nbOpen(x) {
 function nbCard(x) {
   let pic, del;
   if (x.kind === 'ink') {
-    const box = x.nb ? bboxOf(x.list) : x.m?.step ? { x: x.sp * x.m.step, y: 0, w: Math.min(x.m.w, x.m.step), h: x.m.h } : bboxOf(x.list);
-    if (x.m?.step && x.m.w >= 760) { const bb = bboxOf(x.list), half = (x.m.w - 64) / 2, rel = bb.x - x.sp * x.m.step; if (rel + bb.w <= half + 40) box.w = half + 16; else if (rel >= half) { box.x += half + 48; box.w = half + 16; } }
+    const box = x.nb || (x.one && x.list.some(inkAnch)) ? bboxOf(x.list) : x.m?.step ? { x: x.sp * x.m.step, y: 0, w: Math.min(x.m.w, x.m.step), h: x.m.h } : bboxOf(x.list);
+    if (!x.one && x.m?.step && x.m.w >= 760) { const bb = bboxOf(x.list), half = (x.m.w - 64) / 2, rel = bb.x - x.sp * x.m.step; if (rel + bb.w <= half + 40) box.w = half + 16; else if (rel >= half) { box.x += half + 48; box.w = half + 16; } }
     pic = strokeThumb(x.list, box, 220);
     del = () => confirmBox('Delete this handwriting?', () => { const drop = new Set(x.list); S.ink.set(x.key, (S.ink.get(x.key) || []).filter((st) => !drop.has(st))); saveInk(x.key, true); render(); });
   } else {
