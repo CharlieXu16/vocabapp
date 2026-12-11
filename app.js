@@ -2569,7 +2569,9 @@ async function renderReader() {
   v.dual = !v.one && !v.poem && !!(b.ref && b.refOn);
   // the shared reading place: opened from the other mode, land on the sentence it was at
   if (!v.one && b.pos?.by === 'one' && b.pos.ch === v.ch && b.pos.s && (v.sp == null || v.sp === b.pos.sp) && v.findP == null) v.seekS = b.pos.s;
-  const postBtn = iconBtn(ICON_POST, 'Add post-it', () => v.addPostit?.(), { class: 'ghost icon' });
+  const postBtn = iconBtn(ICON_POST, 'Add post-it', () => { if (Date.now() - (postBtn._lp || 0) < 600) return; v.addPostit?.(); }, { class: 'ghost icon' });
+  // long-press the post-it button: paper colour, fixed or a new one each time
+  { let t = 0; postBtn.addEventListener('pointerdown', () => { clearTimeout(t); t = setTimeout(() => { postBtn._lp = Date.now(); postitColours(postBtn); }, 450); }); for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) postBtn.addEventListener(ev, () => clearTimeout(t)); postBtn.addEventListener('contextmenu', (e) => e.preventDefault()); }
   const bmBtn = bookmarkBtn(v, b, () => document.querySelector('.rpane:not(.rref):not(.rnote) .flow') || document.querySelector('.reader .flow'));
   const dualBtn = b.ref && !v.poem && !v.one ? iconBtn(ICON_DUAL, 'Reference book', () => { b.refOn = !v.dual; queueWrite(v.bookId, { refOn: b.refOn }); go({ ...v, _inkOk: true }); }, { class: 'ghost icon' + (v.dual ? ' on' : '') }) : null;
   const fsOk = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
@@ -2955,6 +2957,36 @@ function savePostits(bookId) {
   (S.postDirty = S.postDirty || new Set()).add(bookId);
   clearTimeout(S.postT); S.postT = setTimeout(() => { queueWrite('postits-' + bookId, { items: postitsOf(bookId) }, true); setTimeout(() => S.postDirty.delete(bookId), 4000); }, 700);
 }
+// post-it papers: quiet, low-saturation colours (day / night)
+const PI_COLOURS = [
+  ['sand', '#E8DFC6', '#3A3628'], ['sage', '#D6DCCB', '#2F3529'], ['mist', '#D2DADF', '#2A3136'],
+  ['rose', '#E2D3CF', '#3A2F2D'], ['lilac', '#D9D4DF', '#322E38'], ['stone', '#DCD8CF', '#33312C'],
+];
+function piColour(n) {
+  const c = PI_COLOURS.find((x) => x[0] === n.c) || PI_COLOURS[0];
+  return document.querySelector('.reader.bg-night') ? c[2] : c[1];
+}
+function nextPiColour() {
+  const st = settings(), keys = PI_COLOURS.map((x) => x[0]);
+  if (st.piMode !== 'random') return keys.includes(st.piColour) ? st.piColour : 'sand';
+  const last = S.lastPi, pool = keys.filter((k) => k !== last);
+  return (S.lastPi = pool[Math.floor(Math.random() * pool.length)]);
+}
+function postitColours(anchor) {
+  document.querySelector('.picolpop')?.remove();
+  const r = anchor.getBoundingClientRect();
+  const pop = h('div', { class: 'rpop picolpop', style: `top:${Math.round(r.bottom + 8)}px` });
+  const draw = () => {
+    const st = settings(), rnd = st.piMode === 'random', night = !!document.querySelector('.reader.bg-night');
+    pop.replaceChildren(
+      h('span', { class: 'lbl' }, 'Post-it colour'),
+      h('div', { class: 'picols' }, PI_COLOURS.map(([k, d, nn]) => h('button', { class: 'picol' + (!rnd && (st.piColour || 'sand') === k ? ' on' : ''), 'aria-label': k, style: `--pc:${night ? nn : d}`, onclick: () => { saveSettings({ piColour: k, piMode: 'fixed' }); draw(); } }))),
+      h('div', { class: 'seg' }, h('button', { class: rnd ? '' : 'on', onclick: () => { saveSettings({ piMode: 'fixed' }); draw(); } }, 'Fixed colour'), h('button', { class: rnd ? 'on' : '', onclick: () => { saveSettings({ piMode: 'random' }); draw(); } }, 'Random each time')));
+  };
+  draw();
+  document.body.append(pop);
+  setTimeout(() => document.addEventListener('pointerdown', function off(e) { if (!pop.contains(e.target) && e.target !== anchor) { pop.remove(); document.removeEventListener('pointerdown', off, true); } }, true), 0);
+}
 function mountPostits(v, b, stage) {
   const layer = h('div', { class: 'postits' });
   stage.append(layer);
@@ -2966,14 +2998,22 @@ function mountPostits(v, b, stage) {
   const card = (n) => {
     const W = stage.clientWidth, H = stage.clientHeight;
     n.w = Math.max(160, Math.min(n.w || 240, W - 20)); n.h = Math.max(120, n.h || 200);
-    n.x = Math.max(0, Math.min(n.x ?? (W - n.w) / 2, W - 60)); n.y = Math.max(0, Math.min(n.y ?? 60, H - 40));
+    n.x = n.dock ? n.x : Math.max(0, Math.min(n.x ?? (W - n.w) / 2, W - 60)); n.y = Math.max(0, Math.min(n.y ?? 60, H - 40));
+    // tucked into the page edge: only a small paper tongue shows; tap it to bring the note back
+    if (n.dock) {
+      const tab = h('button', { class: `pitab ${n.dock === 'l' ? 'l' : 'r'}`, style: `top:${n.y}px;--pc:${piColour(n)}`, 'aria-label': 'Open post-it' });
+      tab.addEventListener('pointerdown', (e) => e.stopPropagation());
+      tab.addEventListener('click', (e) => { e.stopPropagation(); n.x = n.dock === 'l' ? 12 : W - n.w - 12; delete n.dock; savePostits(v.bookId); draw(); requestAnimationFrame(() => layer.lastElementChild?.classList.add('piopen')); });
+      return tab;
+    }
     // folded: a small paper tab that keeps its place and doesn't cover the text
     if (n.min) { delete n.min; }
     if (false) {
       const tab = h('button', { class: 'pitab', style: `left:${Math.min(n.x + n.w - 34, W - 40)}px;top:${n.y}px`, 'aria-label': 'Open post-it', onclick: (e) => { e.stopPropagation(); n.min = false; savePostits(v.bookId); draw(); } }, (n.text || '').trim().slice(0, 1) || '');
       return tab;
     }
-    const el = h('div', { class: 'postit', style: `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px` });
+    if (n.r == null) n.r = +(Math.random() * 3 - 1.5).toFixed(2);
+    const el = h('div', { class: 'postit', style: `left:${n.x}px;top:${n.y}px;width:${n.w}px;height:${n.h}px;--pc:${piColour(n)};--pr:${n.r}deg` });
     const del = () => {
       const m = modal([h('h2', {}, 'Delete this post-it?'), h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:16px' },
         h('button', { onclick: () => m.remove() }, 'Cancel'),
@@ -3051,11 +3091,23 @@ function mountPostits(v, b, stage) {
       e.preventDefault(); e.stopPropagation();
       const x0 = e.clientX, y0 = e.clientY, s0 = { x: n.x, y: n.y, w: n.w, h: n.h };
       try { target.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      if (target === bar) el.classList.add('lifted');
       const mv = (ev) => { apply(s0, ev.clientX - x0, ev.clientY - y0); el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; el.style.width = n.w + 'px'; el.style.height = n.h + 'px'; };
-      const up = () => { target.removeEventListener('pointermove', mv); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', up); size(); savePostits(v.bookId); };
+      const up = () => {
+        target.removeEventListener('pointermove', mv); target.removeEventListener('pointerup', up); target.removeEventListener('pointercancel', up);
+        el.classList.remove('lifted');
+        // dragged more than half past the left or right edge: it tucks into that edge
+        if (target === bar) {
+          const W2 = stage.clientWidth;
+          const side = n.x < -n.w / 2 ? 'l' : n.x + n.w > W2 + n.w / 2 ? 'r' : null;
+          if (side) { n.dock = side; el.classList.add('pitucking', side); savePostits(v.bookId); setTimeout(draw, 260); return; }
+          if (n.x < 0 || n.x + n.w > W2) { n.x = Math.max(0, Math.min(W2 - n.w, n.x)); el.classList.add('pisettle'); el.style.left = n.x + 'px'; setTimeout(() => el.classList.remove('pisettle'), 300); }
+        }
+        size(); savePostits(v.bookId);
+      };
       target.addEventListener('pointermove', mv); target.addEventListener('pointerup', up); target.addEventListener('pointercancel', up);
     });
-    dragger(bar, (s0, dx, dy) => { n.x = Math.max(0, Math.min(stage.clientWidth - 60, s0.x + dx)); n.y = Math.max(0, Math.min(stage.clientHeight - 40, s0.y + dy)); });
+    dragger(bar, (s0, dx, dy) => { n.x = Math.max(-n.w + 24, Math.min(stage.clientWidth - 24, s0.x + dx)); n.y = Math.max(0, Math.min(stage.clientHeight - 40, s0.y + dy)); });
     dragger(grip, (s0, dx, dy) => { n.w = Math.max(160, Math.min(stage.clientWidth - n.x, s0.w + dx)); n.h = Math.max(120, Math.min(stage.clientHeight - n.y, s0.h + dy)); });
     // keep page taps and selections from reaching the book underneath
     for (const t of ['click', 'pointerup']) el.addEventListener(t, (e) => e.stopPropagation());
@@ -3063,7 +3115,7 @@ function mountPostits(v, b, stage) {
     return el;
   };
   v.addPostit = () => {
-    const n = { id: 'p' + Date.now().toString(36), ch: v.ch, sp: v.sp || 0, ...(v.one ? { one: 1 } : {}), x: null, y: null, w: 260, h: 220, text: '', s: [] };
+    const n = { id: 'p' + Date.now().toString(36), ch: v.ch, sp: v.sp || 0, ...(v.one ? { one: 1 } : {}), x: null, y: null, w: 260, h: 220, text: '', s: [], c: nextPiColour(), r: +(Math.random() * 3 - 1.5).toFixed(2) };
     setList(list().concat([n]));
     S.undo.push({ postitAdd: n, bookId: v.bookId, changes: [], label: 'Add post-it' }); refreshUndo();
     draw();
