@@ -1065,6 +1065,26 @@ html.dark .nbcover{background:#1C1B18;color:#E8E6E1}html.dark .nbstack{backgroun
 .reader.nbview.bg-grey{--nbbg:#F7F7F6}.reader.nbview.bg-paper{--nbbg:#F7F1E5}.reader.nbview.bg-night{--nbbg:#171717}
 .nbcover .nbsin,.nbcover .nbtext{color:inherit}
 @media (max-width:600px){.nbbook{gap:14px}.reader.nbview .pages{margin:16px 12px 0}}
+/* v81 */
+.reader.nbview .nbsh .nbsin{background-color:transparent;box-shadow:none;border-radius:0}
+.reader.nbview .pages{margin-top:calc(28px + env(safe-area-inset-top,0px))}
+.nbsechd{position:absolute;left:44px;top:6px;font:600 11px var(--bd,Raleway,sans-serif);letter-spacing:.12em;color:var(--rfg,#333);opacity:.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:440px}
+.nbsrib2{position:absolute;right:28px;width:12px;height:30px;background:#B0473B;clip-path:polygon(0 0,100% 0,100% 100%,50% 76%,0 100%);z-index:2;pointer-events:none}
+.nbfoot button.nbnew{width:32px;height:32px;padding:0;justify-content:center;border-radius:8px}
+.nbsec{display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 8px;padding:6px 8px;border-radius:10px;border:1px solid transparent}
+.nbsec.on{border-color:var(--ink)}
+.nbsecgo{display:flex;align-items:baseline;gap:12px;border:0;background:transparent;text-align:left;padding:4px 2px;min-height:0;color:inherit}
+.nbsecn{font-weight:600;min-width:34px}
+.nbsect{color:var(--mute)}
+.nbsecmk{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:6px;padding-left:48px}
+.onepull2{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:1;display:flex;flex-direction:column;align-items:center;gap:4px;pointer-events:none;opacity:calc(var(--k,0) * 1);transform:translateY(calc(-14px + 14px * var(--k,0)))}
+.onepull2 i{width:1px;height:calc(6px + 12px * var(--k,0));background:var(--ink);opacity:.35;margin-bottom:2px}
+.onepull2 .olbl{font:600 10px var(--bd);letter-spacing:.18em;text-transform:uppercase;color:var(--mute)}
+.onepull2 .ot{font:italic 400 16px Literata,Georgia,serif;color:var(--ink)}
+.onepull2.ready i{opacity:.8}
+.bkhead,.pbhead{position:relative;padding-right:44px}
+.bkmore{position:absolute;top:0;right:-8px}
+.onecard button.oswitch{font-style:italic;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
 </style>
 
 </head>

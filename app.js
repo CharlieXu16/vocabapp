@@ -935,27 +935,49 @@ function oneCard(all) {
     h('div', { class: 'oright' },
       h('button', { class: 'primary obtn', disabled: !b, onclick: () => openOne(id) }, 'Read')));
 }
-// Home: pull the page down while it is already at the top → One sentence
+// Home: pull the page down while it is already at the top → One sentence (the page follows the finger, the line appears above it)
 (() => {
-  let y0 = null, x0 = 0, dy = 0, tip = null;
-  const ready = 90;
-  const clear = () => { y0 = null; dy = 0; if (tip) { const t = tip; tip = null; t.classList.remove('show'); setTimeout(() => t.remove(), 200); } };
+  let y0 = null, x0 = 0, dy = 0, hint = null, on = false;
+  const ready = 110;
+  const reset = (anim) => {
+    const h0 = hint; hint = null; on = false;
+    if (anim) { $app.style.transition = 'transform .22s ease-out'; $app.style.transform = 'translateY(0)'; if (h0) { h0.style.transition = 'opacity .2s'; h0.style.opacity = '0'; } setTimeout(() => { if (!on) { $app.style.transition = ''; $app.style.transform = ''; $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; } h0?.remove(); }, 240); }
+    else { $app.style.transition = ''; $app.style.transform = ''; $app.style.position = ''; $app.style.zIndex = ''; $app.style.background = ''; h0?.remove(); }
+  };
   addEventListener('touchstart', (e) => {
     y0 = null;
     if (S.view?.name !== 'home' || e.touches.length !== 1 || document.querySelector('.modal') || (window.scrollY || document.documentElement.scrollTop) > 0) return;
     if (!oneBookId(S.oneAll || [])) return;
-    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX;
+    y0 = e.touches[0].clientY; x0 = e.touches[0].clientX; dy = 0;
   }, { passive: true });
   addEventListener('touchmove', (e) => {
     if (y0 == null) return;
     const t = e.touches[0]; dy = t.clientY - y0;
-    if (Math.abs(t.clientX - x0) > Math.max(30, dy)) return clear();
-    if (dy < 12 || (window.scrollY || 0) > 0) { if (tip) tip.style.setProperty('--k', 0); return; }
-    if (!tip) { tip = h('div', { class: 'onepull' }, h('span', {}, 'One sentence')); document.body.append(tip); requestAnimationFrame(() => tip?.classList.add('show')); }
-    const k = Math.min(1, dy / ready); tip.style.setProperty('--k', k.toFixed(3)); tip.classList.toggle('ready', k >= 1);
+    if (!on && Math.abs(t.clientX - x0) > Math.max(24, dy)) { y0 = null; return; }
+    if (dy < 6 || (!on && (window.scrollY || 0) > 0)) { if (on) $app.style.transform = 'translateY(0)'; return; }
+    if (!on) {
+      on = true;
+      const b = S.books.get(oneBookId(S.oneAll || []));
+      hint = h('div', { class: 'onepull2' }, h('i'), h('span', { class: 'olbl' }, 'One sentence'), h('span', { class: 'ot' }, b?.title || ''));
+      document.body.append(hint);
+      $app.style.position = 'relative'; $app.style.zIndex = '2'; $app.style.background = 'var(--bg)'; $app.style.transition = 'none';
+    }
+    // resistance: the further you pull, the slower the page follows
+    const off = 150 * (1 - Math.exp(-dy / 170)), k = Math.min(1, dy / ready);
+    $app.style.transform = `translateY(${off.toFixed(1)}px)`;
+    hint.style.setProperty('--k', k.toFixed(3)); hint.classList.toggle('ready', k >= 1);
   }, { passive: true });
-  addEventListener('touchend', () => { if (y0 == null) return; const go1 = dy >= ready && S.view?.name === 'home'; clear(); if (go1) { const id = oneBookId(S.oneAll || []); if (id) openOne(id); } }, { passive: true });
-  addEventListener('touchcancel', clear, { passive: true });
+  const end = () => {
+    if (y0 == null && !on) return; y0 = null;
+    if (!on) return;
+    if (dy >= ready && S.view?.name === 'home') {
+      const id = oneBookId(S.oneAll || []);
+      $app.style.transition = 'transform .2s ease-in, opacity .2s'; $app.style.transform = `translateY(${innerHeight * 0.35}px)`; $app.style.opacity = '0';
+      setTimeout(() => { reset(false); $app.style.opacity = ''; if (id) openOne(id); }, 190);
+    } else reset(true);
+  };
+  addEventListener('touchend', end, { passive: true });
+  addEventListener('touchcancel', () => { y0 = null; if (on) reset(true); }, { passive: true });
 })();
 function pickOneBook(all) {
   const cur = oneBookId(all);
@@ -1440,6 +1462,8 @@ async function importEpub(file) {
 
 // deleting a book hides it everywhere (and on other devices); words you studied stay in your word list
 const ICON_MORE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>';
+// the book's ⋯ menu sits at the top-right corner of the book header (not in the top bar)
+function liftMore(body, head) { const mm = body.querySelector('.bkright > button.icon'), hd = body.querySelector(head); if (mm && hd) { mm.classList.add('bkmore'); mm.style.marginLeft = ''; hd.append(mm); } }
 function moreMenu(items) {
   const btn = iconBtn(ICON_MORE, 'More', () => {
     document.querySelector('.moremenu')?.remove();
@@ -1496,6 +1520,7 @@ function renderBook(id) {
   body.append(bookmarksRow(id) || '', bookNotesRow(id), refRow(id), h('div', { class: 'booktools' },
     h('div', { class: 'bkleft' }, b.kind === 'poems' ? poemModeSeg(id, b) : null, studyBySeg(id, b)),
     h('div', { class: 'bkright' }, moreMenu([['Rename', () => renameBook(id)], ['Chapters', () => manageChapters(id)], ['Split chapters', () => editChapters(id)], ['Names', () => go({ name: 'names', bookId: id })], b.kind === 'poems' ? ['Move to Library', () => { b.kind = null; b.poem = false; queueWrite(id, { kind: null, poem: false }); poemsChanged(); render(); }] : ['Move to Florilège', () => { b.kind = 'poems'; b.mode = 'study'; queueWrite(id, { kind: 'poems', mode: 'study' }); poemsChanged(); render(); }], ['Delete book', () => confirmDeleteBook(id), 'danger']]), h('button', { class: 'primary bkopen', onclick: () => openReader(id, b.pos?.ch ?? 0, b.pos?.sp || 0) }, b.pos ? 'Continue reading' : 'Read'))), list);
+  liftMore(body, '.bkhead');
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
   const needLex = loadLexicon();
   (b.chapters || []).forEach((c, idx) => {
@@ -3185,7 +3210,7 @@ function mountPostits(v, b, stage) {
 // ---------- Notebook: one per book, beside the book (left or right), Pencil only ----------
 // pages: b.nb {pages:[{id, ch, t, h}], cur, marks:[pageId], lastCh}; strokes live in S.ink under `${bookId}-nb-${pageId}` (logical units, page width NB_W)
 const NB_W = 600, NB_H0 = 850, NB_LINE = 34, NB_PAGE = 850; // NB_PAGE = one read page (25 lines): a darker line marks it while writing
-const ICON_NBNEW = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M12 11v6M9 14h6"/></svg>';
+const ICON_NBNEW = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M12 11v6M9 14h6"/></svg>';
 const nbRuled = (k) => ({ backgroundSize: `100% ${(NB_PAGE * k).toFixed(2)}px, 100% ${(NB_LINE * k).toFixed(2)}px`, backgroundPosition: `0 ${(-7 * k).toFixed(2)}px, 0 ${(-7 * k).toFixed(2)}px` }); // lines sit just under typed text
 const ICON_NB = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3.5" width="13" height="17" rx="1.5"/><path d="M4 7h3M4 12h3M4 17h3M10 8h6M10 11.5h6"/></svg>';
 const ICON_SWAP = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h12l-3-3M17 17H5l3 3"/></svg>';
@@ -3196,6 +3221,27 @@ function nbState(b) {
   b.nb.cur = Math.max(0, Math.min(b.nb.pages.length - 1, b.nb.cur || 0));
   b.nb.marks = b.nb.marks || [];
   return b.nb;
+}
+// a bookmark belongs to one read page (the stretch between two dark lines): key = pageId (first) or pageId:j
+const nbMk = (pg, j) => (j ? `${pg.id}:${j}` : pg.id);
+const nbSecTitle = (b, pg) => pg.title || (pg.ch != null ? b.chapters?.[pg.ch]?.t || '' : '');
+// "New page" starts a section; the list of sections (and the bookmarks in each) is the notebook's table of contents
+function nbSections(b, onPick, curPi) {
+  const nb = nbState(b);
+  const draw = () => box.replaceChildren(...nb.pages.map((pg, i) => {
+    const mk = nb.marks.map((k) => { const [id, j] = String(k).split(':'); return id === pg.id ? +(j || 0) : null; }).filter((j) => j != null).sort((a, c) => a - c);
+    return h('div', { class: 'nbsec' + (i === curPi ? ' on' : '') },
+      h('button', { class: 'nbsecgo', onclick: () => { m.remove(); onPick(i, 0); } }, h('span', { class: 'nbsecn' }, `§ ${i + 1}`), h('span', { class: 'nbsect' }, nbSecTitle(b, pg) || '—')),
+      h('button', { class: 'ghost icon small nbsecren', 'aria-label': 'Rename', title: 'Rename', onclick: () => {
+        const inp = h('input', { value: pg.title || nbSecTitle(b, pg), style: 'width:100%' });
+        const m2 = modal([h('h2', {}, 'Section title'), inp, h('div', { style: 'display:flex;gap:10px;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m2.remove() }, 'Cancel'), h('button', { class: 'primary', onclick: () => { pg.title = inp.value.trim(); queueWrite(nbBookId(b), { nb: b.nb }); m2.remove(); draw(); } }, 'Save'))]);
+        setTimeout(() => inp.focus(), 50);
+      } }, '✎'),
+      mk.length ? h('div', { class: 'nbsecmk' }, ...mk.map((j) => h('button', { class: 'nbbm', onclick: () => { m.remove(); onPick(i, j); } }, h('i', { class: 'nbrib' }), `p. ${j + 1}`))) : null);
+  }));
+  const box = h('div', { class: 'nblist' });
+  const m = modal([h('h2', {}, 'Sections'), box, h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Close'))]);
+  draw();
 }
 function mountNotebook(v, b, row, stage, mainPane) {
   const nb = nbState(b);
@@ -3229,18 +3275,21 @@ function mountNotebook(v, b, row, stage, mainPane) {
   const paper = h('div', { class: 'nbpaper' }, sheet);
   const cv = h('canvas', { class: 'nbink' }), lv = h('canvas', { class: 'nbink' });
   const pgLabel = h('button', { class: 'pg nbpg', onclick: () => pageList() });
-  const mark = iconBtn(ICON_BMK, 'Bookmark this notebook page', () => { const id = pg().id, i = nb.marks.indexOf(id); if (i >= 0) nb.marks.splice(i, 1); else nb.marks.push(id); save(); foot(); }, { class: 'ghost icon nbmark' });
+  // which read page (between dark lines) is in view: the one under the upper third of the pane
+  const sheetJ = () => Math.max(0, Math.floor((paper.scrollTop + paper.clientHeight * 0.3) / (NB_PAGE * kk())));
+  const mark = iconBtn(ICON_BMK, 'Bookmark this page', () => { const key0 = nbMk(pg(), sheetJ()), i = nb.marks.indexOf(key0); if (i >= 0) nb.marks.splice(i, 1); else nb.marks.push(key0); save(); foot(); ribbons(); }, { class: 'ghost icon nbmark' });
+  const ribbons = () => { sheet.querySelectorAll(':scope > .nbsrib2').forEach((x) => x.remove()); const k = kk(); for (const key0 of nb.marks) { const [id, j] = String(key0).split(':'); if (id !== pg().id) continue; sheet.append(h('i', { class: 'nbsrib2', style: `top:${Math.round(+(j || 0) * NB_PAGE * k)}px` })); } };
   const footEl = h('div', { class: 'rfoot nbfoot' },
     iconBtn(ICON_SWAP, 'Swap sides', () => { const sd = settings().nbSide === 'left' ? 'right' : 'left'; saveSettings({ nbSide: sd }); stage.classList.toggle('nbleft', sd === 'left'); requestAnimationFrame(() => { v.relayout?.(); fit(); }); }, { class: 'ghost icon nbswap' }),
     iconBtn(ICON_PREV, 'Previous notebook page', () => turnTo(nb.cur - 1)), pgLabel, iconBtn(ICON_NEXT, 'Next notebook page', () => turnTo(nb.cur + 1)),
-    h('span', { class: 'nbright' }, mark, h('button', { class: 'nbnew', onclick: () => newPage(), title: 'New page' }, (() => { const i = h('span', { class: 'nbnewi' }); i.innerHTML = ICON_NBNEW; return i; })(), h('span', {}, 'New page'))));
+    h('span', { class: 'nbright' }, mark, iconBtn(ICON_NBNEW, 'New section', () => newPage(), { class: 'nbnew' })));
   const grip = h('div', { class: 'nbgrip', 'aria-label': 'Resize notebook' }, h('i'));
   const pane = h('div', { class: 'rpane rnb' }, paper, cv, lv, grip, footEl);
   row.append(pane);
   if (settings().nbSide === 'left') stage.classList.add('nbleft');
   const foot = () => {
-    pgLabel.textContent = `${nb.cur + 1} / ${nb.pages.length}`;
-    mark.classList.toggle('on', nb.marks.includes(pg().id));
+    pgLabel.textContent = `§ ${nb.cur + 1} / ${nb.pages.length}`;
+    mark.classList.toggle('on', nb.marks.includes(nbMk(pg(), sheetJ())));
     v.inkKeys = [v.inkKey, key()]; refreshUndo();
   };
   // geometry: the page is NB_W logical units wide; k = screen px per unit
@@ -3250,6 +3299,7 @@ function mountNotebook(v, b, row, stage, mainPane) {
     sheet.style.width = Math.round(paper.clientWidth * z) + 'px';
     sheet.style.height = Math.round((pg().h || NB_H0) * k) + 'px';
     Object.assign(sheet.style, nbRuled(k));
+    ribbons();
     if (ta) { if (ta.value !== (pg().text || '')) ta.value = pg().text || ''; ta.style.height = (pg().h || NB_H0) + 'px'; ta.style.transform = `scale(${k})`; }
     const dpr = window.devicePixelRatio || 1;
     for (const c of [cv, lv]) { c.style.left = paper.offsetLeft + 'px'; c.style.top = paper.offsetTop + 'px'; c.style.width = paper.clientWidth + 'px'; c.style.height = paper.clientHeight + 'px'; c.width = Math.round(paper.clientWidth * dpr); c.height = Math.round(paper.clientHeight * dpr); }
@@ -3261,15 +3311,11 @@ function mountNotebook(v, b, row, stage, mainPane) {
     for (const st of S.ink.get(key()) || []) { g.lineWidth = inkW(st); smoothStroke(g, st); }
   };
   let raf = 0; const redrawSoon = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; redraw(); }); };
-  paper.addEventListener('scroll', redrawSoon);
+  paper.addEventListener('scroll', () => { redrawSoon(); mark.classList.toggle('on', nb.marks.includes(nbMk(pg(), sheetJ()))); });
   v.nbRedraw = redraw;
   const turnTo = (i) => { if (i < 0 || i >= nb.pages.length) return; nb.cur = i; save(); paper.scrollTop = 0; foot(); fit(); pane.classList.remove('nbflip'); void pane.offsetWidth; pane.classList.add('nbflip'); };
   const newPage = () => { nb.pages.push(nbNewPage(v.ch)); save(); turnTo(nb.pages.length - 1); };
-  const pageList = () => {
-    const m = modal([h('h2', {}, 'Notebook'), h('div', { class: 'nblist' }, nb.pages.map((p2, i) => h('button', { class: 'nbli' + (i === nb.cur ? ' on' : ''), onclick: () => { m.remove(); turnTo(i); } },
-      h('span', {}, `p. ${i + 1}`), nb.marks.includes(p2.id) ? h('span', { class: 'nbrib' }) : null, h('span', { class: 'small mute' }, p2.ch != null ? (b.chapters[p2.ch]?.t || '') : '')))),
-    h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Close'))]);
-  };
+  const pageList = () => nbSections(b, (i, j) => { turnTo(i); if (j) requestAnimationFrame(() => { paper.scrollTop = j * NB_PAGE * kk(); redraw(); foot(); }); }, nb.cur);
   // input: Pencil writes (eraser tip / eraser button erase); one finger scrolls; two fingers zoom
   const lp = (e) => { const r = paper.getBoundingClientRect(), k = kk(); return [Math.round(((e.clientX - r.left + paper.scrollLeft) / k) * 4) / 4, Math.round(((e.clientY - r.top + paper.scrollTop) / k) * 4) / 4]; };
   let cur = null, erasing = null; const touches = new Map(); let pinch = null, pan = null, tap = null;
@@ -3610,8 +3656,8 @@ function refRow(id) {
   const fi = h('input', { type: 'file', accept: '.epub,application/epub+zip', style: 'display:none', onchange: () => { const f = fi.files[0]; fi.value = ''; if (f) importRefBook(id, f); } });
   if (!b.ref) return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference book'), h('span', {}, fi, h('button', { class: 'small imp', onclick: () => fi.click() }, '+ Add EPUB')));
   return h('div', { class: 'setrow refrow' }, h('span', {}, 'Reference', h('span', { class: 'mute small', style: 'margin-left:10px' }, b.ref.title)),
-    h('span', { style: 'display:flex;gap:8px' }, fi, h('button', { onclick: () => matchChapters(id) }, 'Match chapters'), h('button', { onclick: () => fi.click() }, 'Replace'),
-      h('button', { onclick: async () => { if ((await askRefNotes(id)) == null) return; delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); } }, 'Remove')));
+    h('span', { style: 'display:flex;gap:8px;align-items:center' }, fi, moreMenu([['Match chapters', () => matchChapters(id)], ['Replace', () => fi.click()],
+      ['Remove', async () => { if ((await askRefNotes(id)) == null) return; delete b.ref; b.refOn = false; queueWrite(id, { ref: null, refOn: false }); render(); }, 'danger']])));
 }
 
 // book-like page turn: a leaf hinged at the spine turns over, showing the old page on its front and the new page on its back
@@ -4519,7 +4565,7 @@ function nbStrokePath(st) {
   return d + `L${f(st[st.length - 2])} ${f(st[st.length - 1])}`;
 }
 // one sheet, drawn at NB_W × NB_PAGE units (scale it with a transform)
-function nbSheetEl(b, sh, marked) {
+function nbSheetEl(b, sh, marked, sec) {
   const bid = nbBookId(b), y0 = sh.j * NB_PAGE;
   const el = h('div', { class: 'nbsin' });
   if (sh.p.text) el.append(h('div', { class: 'nbtext', style: `top:${-y0}px` }, sh.p.text));
@@ -4530,31 +4576,39 @@ function nbSheetEl(b, sh, marked) {
     for (const st of strokes) { const pth = document.createElementNS(NS, 'path'); pth.setAttribute('d', nbStrokePath(st)); pth.setAttribute('stroke-width', inkW(st)); svg.append(pth); }
     el.append(svg);
   }
-  if (marked && sh.j === 0) el.append(h('i', { class: 'nbsrib' }));
+  if (marked) el.append(h('i', { class: 'nbsrib' }));
+  if (sh.j === 0 && sec != null) el.append(h('div', { class: 'nbsechd' }, `§ ${sec + 1}`, nbSecTitle(b, sh.p) ? ' · ' + nbSecTitle(b, sh.p) : ''));
   return el;
 }
 function nbBookCard(b) {
   const nb = b.nb, sheets = nbSheets(b), bid = nbBookId(b);
   const W = 150, sc = W / NB_W;
   const pic = h('div', { class: 'nbcover', style: `width:${W}px;height:${Math.round(NB_PAGE * sc)}px` });
-  const sh = nbSheetEl(b, sheets[0], nb.marks?.includes(sheets[0].p.id)); sh.style.transform = `scale(${sc})`; pic.append(sh);
+  const sh = nbSheetEl(b, sheets[0], nb.marks?.includes(nbMk(sheets[0].p, 0))); sh.style.transform = `scale(${sc})`; pic.append(sh);
   const open = () => go({ name: 'nbread', bookId: bid, at: 0 });
-  const marks = (nb.marks || []).map((id) => nb.pages.findIndex((p) => p.id === id)).filter((i) => i >= 0).sort((a, c) => a - c);
+  const marks = sheets.map((x, i) => (nb.marks || []).includes(nbMk(x.p, x.j)) ? i : -1).filter((i) => i >= 0);
   return h('div', { class: 'nbbook' },
     h('button', { class: 'nbbpic', onclick: open, 'aria-label': 'Open notebook' }, h('div', { class: 'nbstack' }), pic),
     h('div', { class: 'nbbinfo' },
       h('div', { class: 'nbbt' }, 'Notebook'),
       h('div', { class: 'mute small' }, `${sheets.length} pages`),
-      marks.length ? h('div', { class: 'nbbmarks' }, ...marks.map((pi) => h('button', { class: 'nbbm', onclick: () => go({ name: 'nbread', bookId: bid, at: sheets.findIndex((x) => x.pi === pi) }) }, h('i', { class: 'nbrib' }), `p. ${sheets.findIndex((x) => x.pi === pi) + 1}`))) : null,
+      marks.length ? h('div', { class: 'nbbmarks' }, ...marks.map((i) => h('button', { class: 'nbbm', onclick: () => go({ name: 'nbread', bookId: bid, at: i }) }, h('i', { class: 'nbrib' }), `p. ${i + 1}`))) : null,
       h('div', { class: 'nbbbtns' }, h('button', { class: 'primary', onclick: open }, 'Open'))));
 }
+const ICON_TOC = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.5" cy="6.5" r=".9" fill="currentColor"/><circle cx="4.5" cy="12" r=".9" fill="currentColor"/><circle cx="4.5" cy="17.5" r=".9" fill="currentColor"/></svg>';
 const ICON_PEN = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19z"/><path d="M14.5 6.5l3 3"/></svg>';
 function renderNbRead() {
   const v = S.view, b = S.books.get(v.bookId);
   if (!b || !b.nb) return go({ name: 'notes', bookId: v.bookId });
   const nb = nbState(b), sheets = nbSheets(b);
-  const writeBtn = !isPhone() && !b.kind?.startsWith?.('poem') ? iconBtn(ICON_PEN, 'Write in notebook', () => { const sh = sheets[Math.min(sheets.length - 1, v.at || 0)]; nbOpen({ nb: sh.p.id, sp: sh.pi, bookId: v.bookId }); }, { class: 'ghost icon' }) : null;
-  $app.append(topBar(`${b.title} · Notebook`, () => go({ name: 'notes', bookId: v.bookId }), h('span', { class: 'topx' }, writeBtn)));
+  const cur = () => sheets[Math.min(sheets.length - 1, v.at || 0)];
+  const writeBtn = !isPhone() && b.kind !== 'poems' ? iconBtn(ICON_PEN, 'Write in notebook', () => { const sh = cur(); nbOpen({ nb: sh.p.id, sp: sh.pi, bookId: v.bookId }); }, { class: 'ghost icon' }) : null;
+  const secBtn = iconBtn(ICON_TOC, 'Sections', () => list(), { class: 'ghost icon' });
+  const bmBtn = iconBtn(ICON_BMK, 'Bookmark this page', () => { const sh = sheetAtView(); const k = nbMk(sh.p, sh.j), i = nb.marks.indexOf(k); if (i >= 0) nb.marks.splice(i, 1); else nb.marks.push(k); queueWrite(v.bookId, { nb: b.nb }); layout(); }, { class: 'ghost icon' });
+  // like the book: the top bar stays hidden until you tap the top of the page
+  const tb = topBar(`${b.title} · Notebook`, () => go({ name: 'notes', bookId: v.bookId }), h('span', { class: 'topx' }, bmBtn, secBtn, writeBtn));
+  tb.classList.add('rtop', 'autohide');
+  $app.append(tb);
   const stage = h('div', { class: `reader nbview bg-${rbg()}` });
   const flow = h('div', { class: 'flow nbflow' });
   const pages = h('div', { class: 'pages' }, flow);
@@ -4562,23 +4616,38 @@ function renderNbRead() {
   const foot = h('div', { class: 'rfoot' }, iconBtn(ICON_PREV, 'Previous page', () => turn(-1)), pgLabel, iconBtn(ICON_NEXT, 'Next page', () => turn(1)));
   stage.append(h('div', { class: 'rrow' }, h('div', { class: 'rpane' }, pages, foot)));
   $app.append(stage);
+  { const cs = getComputedStyle(stage); tb.style.background = cs.getPropertyValue('--rbg'); tb.style.color = cs.getPropertyValue('--rfg'); }
+  const barShow = (on) => {
+    clearTimeout(v.barT);
+    if (on && !tb.classList.contains('show')) tb._shownAt = Date.now();
+    tb.classList.toggle('show', on);
+    if (on) v.barT = setTimeout(function later() { if (document.querySelector('.modal') || tb.matches(':hover')) { v.barT = setTimeout(later, 1500); return; } tb.classList.remove('show'); }, 4000);
+  };
+  for (const ev of ['click', 'pointerdown', 'pointerup']) tb.addEventListener(ev, (e) => { if (Date.now() - (tb._shownAt || 0) < 450) { e.stopPropagation(); e.preventDefault(); } }, true);
+  stage.addEventListener('mousemove', (e) => { if (e.clientY - stage.getBoundingClientRect().top < 18 && !tb.classList.contains('show')) barShow(true); });
   let two = false, step = 0, sp = 0;
   const nsp = () => (two ? Math.ceil(sheets.length / 2) : sheets.length);
+  const sheetAtView = () => sheets[Math.min(sheets.length - 1, two ? sp * 2 : sp)];
   const layout = () => {
     if (S.view !== v || !pages.isConnected) return;
-    pages.style.maxWidth = isPortrait() ? '740px' : ''; pages.style.width = isPortrait() ? 'calc(100% - 24px)' : ''; pages.style.alignSelf = isPortrait() ? 'center' : ''; pages.style.marginLeft = pages.style.marginRight = isPortrait() ? 'auto' : '';
+    { const top = Math.max(0, stage.getBoundingClientRect().top + (window.scrollY || 0)); stage.style.height = Math.max(300, Math.max(innerHeight, window.visualViewport?.height || 0) - top) + 'px'; }
+    const port = isPortrait();
+    pages.style.maxWidth = port ? '740px' : ''; pages.style.width = port ? 'calc(100% - 24px)' : ''; pages.style.alignSelf = port ? 'center' : ''; pages.style.marginLeft = pages.style.marginRight = port ? 'auto' : '';
     const W = pages.clientWidth, H = pages.clientHeight, gap = 64;
     if (W < 80 || H < 80) return;
     two = W >= 760;
     const cw = two ? Math.floor((W - gap) / 2) : W;
     step = W + gap;
+    // a notebook page fills the book page (width first; height decides when the page is short)
     const sc = Math.min(cw / NB_W, H / NB_PAGE);
     flow.style.width = W + 'px'; flow.style.height = H + 'px';
+    let sec = -1;
     flow.replaceChildren(...sheets.map((sh, i) => {
+      if (sh.j === 0) sec = sh.pi;
       const spr = two ? Math.floor(i / 2) : i, col = two ? i % 2 : 0;
-      const el = nbSheetEl(b, sh, nb.marks.includes(sh.p.id));
+      const el = nbSheetEl(b, sh, nb.marks.includes(nbMk(sh.p, sh.j)), sh.j === 0 ? sh.pi : null);
       el.style.transform = `scale(${sc})`;
-      el.style.left = Math.round((cw - NB_W * sc) / 2) + 'px'; el.style.top = Math.round((H - NB_PAGE * sc) / 2) + 'px';
+      el.style.left = Math.round((cw - NB_W * sc) / 2) + 'px'; el.style.top = '0px';
       return h('div', { class: 'nbsh', style: `left:${spr * step + col * (cw + gap)}px;width:${cw}px;height:${H}px` }, el);
     }));
     sp = Math.max(0, Math.min(nsp() - 1, two ? Math.floor((v.at || 0) / 2) : v.at || 0));
@@ -4590,20 +4659,20 @@ function renderNbRead() {
     flow.style.transform = `translateX(${-sp * step}px)`;
     const a = two ? sp * 2 : sp, z = two ? Math.min(sheets.length, a + 2) : a + 1;
     pgLabel.textContent = (z > a + 1 ? `${a + 1}–${z}` : `${a + 1}`) + ` / ${sheets.length}`;
+    const sh = sheetAtView(); bmBtn.classList.toggle('on', !!sh && nb.marks.includes(nbMk(sh.p, sh.j)));
   };
   const turn = (d) => { const n = sp + d; if (n < 0 || n >= nsp()) return; const old = sp; sp = n; v.at = two ? sp * 2 : sp; place(d, old); };
-  const list = () => {
-    const m = modal([h('h2', {}, 'Notebook'), h('div', { class: 'nblist' }, sheets.map((sh, i) => sh.j ? null : h('button', { class: 'nbli', onclick: () => { m.remove(); v.at = i; layout(); } },
-      h('span', {}, `p. ${i + 1}`), nb.marks.includes(sh.p.id) ? h('span', { class: 'nbrib' }) : null, h('span', { class: 'small mute' }, sh.p.ch != null ? (b.chapters[sh.p.ch]?.t || '') : '')))),
-    h('div', { style: 'display:flex;justify-content:flex-end;margin-top:14px' }, h('button', { onclick: () => m.remove() }, 'Close'))]);
-  };
-  // finger: swipe or tap the outer edges; mouse: click the edges; keys ← →
+  const list = () => nbSections(b, (pi, j) => { const i = sheets.findIndex((x) => x.pi === pi && x.j >= j); v.at = Math.max(0, i); layout(); }, sheetAtView()?.pi);
+  // finger: tap the top to show the bar, swipe or tap the outer edges to turn; mouse: click the edges; keys ← →
   let sw = null;
-  pages.addEventListener('pointerdown', (e) => { sw = { x: e.clientX, y: e.clientY, t: Date.now() }; });
-  pages.addEventListener('pointerup', (e) => {
+  stage.addEventListener('pointerdown', (e) => { if (e.target.closest?.('button')) { sw = null; return; } sw = { x: e.clientX, y: e.clientY, t: Date.now() }; });
+  stage.addEventListener('pointerup', (e) => {
     if (!sw) return; const dx = e.clientX - sw.x, dy = e.clientY - sw.y; const s0 = sw; sw = null;
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2 && Date.now() - s0.t < 800) return turn(dx < 0 ? 1 : -1);
-    if (Math.hypot(dx, dy) < 8) { const r = pages.getBoundingClientRect(), x = e.clientX - r.left; if (x < r.width * 0.2) turn(-1); else if (x > r.width * 0.8) turn(1); }
+    if (Math.hypot(dx, dy) >= 8) return;
+    const sr = stage.getBoundingClientRect();
+    if (e.clientY - sr.top < 44 && e.pointerType !== 'pen') return barShow(!tb.classList.contains('show'));
+    const r = pages.getBoundingClientRect(), x = e.clientX - r.left; if (x < r.width * 0.2) turn(-1); else if (x > r.width * 0.8) turn(1);
   });
   document.onkeydown = (ev) => {
     if (S.view !== v || ev.target.closest?.('input,textarea,select') || document.querySelector('.modal')) return;
@@ -5081,6 +5150,7 @@ function renderPoemBook(id) {
           h('button', { onclick: () => openReader(id, i, 0) }, h('span', {}, c.t || `${i + 1}`), b.pos?.ch === i ? h('span', { class: 'small mute' }, '·') : null)),
         hasSecs(c) && open ? h('ol', { class: 'ptsec' }, c.secs.map((x) => h('li', {}, h('button', { onclick: () => go({ name: 'read', bookId: id, ch: i, sp: 0, findP: x.p }) }, h('span', {}, x.t))))) : null);
     })));
+  liftMore(body, '.pbhead');
   $app.append(topBar(b.title, () => go({ name: 'home' })), body);
 }
 
